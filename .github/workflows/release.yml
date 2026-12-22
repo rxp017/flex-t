@@ -1,0 +1,126 @@
+name: Build & Release Flex T.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.3
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
+
+      - name: Test flex_core
+        working-directory: packages/flex_core
+        run: |
+          dart pub get
+          dart analyze
+          dart test
+
+      - name: Analyze, test, and build Windows release
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --exclude-tags golden
+          flutter build windows --release
+
+      - name: Package portable Windows ZIP (FlexT/FlexT.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/stage/FlexT -Force | Out-Null
+          New-Item -ItemType Directory -Path dist/out -Force | Out-Null
+          Copy-Item -Recurse -Force app/build/windows/x64/runner/Release/* dist/stage/FlexT/
+          if (-not (Test-Path dist/stage/FlexT/FlexT.exe)) {
+            throw "Expected dist/stage/FlexT/FlexT.exe not found"
+          }
+          Compress-Archive -Path dist/stage/FlexT -DestinationPath dist/out/FlexT-windows-x64.zip -Force
+
+      - name: Build Windows installer (Inno Setup)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $innoDir = 'C:\Program Files (x86)\Inno Setup 6'
+          if (Test-Path $innoDir) { $env:Path = "$innoDir;$env:Path" }
+          $rawRef = '${{ github.ref_name }}'
+          $ver = if ($rawRef -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.1.0' }
+          iscc "/Odist\out" "/DMyAppVersion=$ver" installer/flex_t.iss
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/out/*
+
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.50.3
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
+
+      - name: Analyze and build release APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter build apk --release
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p dist/out
+          cp app/build/app/outputs/flutter-apk/app-release.apk dist/out/FlexT-android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: dist/out/FlexT-android.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

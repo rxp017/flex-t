@@ -1,0 +1,789 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flex_core/flex_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+import 'package:zstd_neo/zstd_neo.dart';
+
+Uint8List encodeVarint(int n) {
+  final out = <int>[];
+  var v = n;
+  while (true) {
+    final b = v & 0x7F;
+    v >>= 7;
+    if (v != 0) {
+      out.add(b | 0x80);
+    } else {
+      out.add(b);
+      break;
+    }
+  }
+  return Uint8List.fromList(out);
+}
+
+Uint8List encodeVarintField(int fieldNum, int val) {
+  final b = BytesBuilder()
+    ..add(encodeVarint((fieldNum << 3) | 0))
+    ..add(encodeVarint(val));
+  return b.toBytes();
+}
+
+Uint8List encodeBytesField(int fieldNum, List<int> data) {
+  final b = BytesBuilder()
+    ..add(encodeVarint((fieldNum << 3) | 2))
+    ..add(encodeVarint(data.length))
+    ..add(data);
+  return b.toBytes();
+}
+
+Uint8List makeStepMeta(
+  int tsSec, {
+  int? inp,
+  int? out,
+  int? cache,
+  int? visible,
+  int? thinking,
+}) {
+  final tsBlob = BytesBuilder()
+    ..add(encodeVarintField(1, tsSec))
+    ..add(encodeVarintField(2, 0));
+  final parts = BytesBuilder()..add(encodeBytesField(1, tsBlob.toBytes()));
+  if (inp != null || out != null || cache != null) {
+    final u = BytesBuilder();
+    if (inp != null) u.add(encodeVarintField(2, inp));
+    if (out != null) u.add(encodeVarintField(3, out));
+    if (cache != null) u.add(encodeVarintField(5, cache));
+    if (visible != null) u.add(encodeVarintField(9, visible));
+    if (thinking != null) u.add(encodeVarintField(10, thinking));
+    parts.add(encodeBytesField(9, u.toBytes()));
+  }
+  return parts.toBytes();
+}
+
+Uint8List makeGenMeta(
+  int inp,
+  int out,
+  int cache, {
+  String? modelId,
+  String? displayName,
+}) {
+  final u = BytesBuilder()
+    ..add(encodeVarintField(2, inp))
+    ..add(encodeVarintField(3, out))
+    ..add(encodeVarintField(5, cache));
+  final inner = BytesBuilder()..add(encodeBytesField(4, u.toBytes()));
+  if (modelId != null) {
+    inner.add(encodeBytesField(19, utf8.encode(modelId)));
+  }
+  if (displayName != null) {
+    inner.add(encodeBytesField(21, utf8.encode(displayName)));
+  }
+  return encodeBytesField(1, inner.toBytes());
+}
+
+void createAgConvDb(
+  String dbPath,
+  List<(int, int, Uint8List)> steps,
+  List<Uint8List> gens,
+) {
+  final db = sqlite3.open(dbPath);
+  try {
+    db.execute(
+      'CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB)',
+    );
+    db.execute(
+      'CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)',
+    );
+    for (final (idx, st, meta) in steps) {
+      db.execute(
+        'INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, 0, ?)',
+        [idx, st, meta],
+      );
+    }
+    for (var i = 0; i < gens.length; i++) {
+      db.execute(
+        'INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)',
+        [i, gens[i], gens[i].length],
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
+void createAgSummariesDb(String dbPath, List<List<Object?>> rows) {
+  final db = sqlite3.open(dbPath);
+  try {
+    db.execute('''
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT,
+        title TEXT,
+        preview TEXT,
+        workspace_uris TEXT,
+        agent_name TEXT,
+        parent_conversation_id TEXT,
+        last_modified_time TEXT,
+        raw_summary BLOB
+      )
+    ''');
+    for (final r in rows) {
+      db.execute(
+        'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        r,
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
+void createCodexStateDb(String dbPath, List<List<Object?>> rows) {
+  final db = sqlite3.open(dbPath);
+  try {
+    db.execute('''
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        first_user_message TEXT,
+        cwd TEXT,
+        model TEXT,
+        reasoning_effort TEXT,
+        creator_account_id TEXT,
+        attached_thread_parent_id TEXT
+      )
+    ''');
+    for (final r in rows) {
+      db.execute(
+        'INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        r,
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
+void main() {
+  group('ModelNameParser & ProtobufLite', () {
+    test('parses display names, Antigravity IDs, Codex IDs, and Claude IDs', () {
+      expect(ModelNameParser.parse('Gemini 4 Carbon (High)'), ('Gemini 4 Carbon', 'High'));
+      expect(ModelNameParser.parse('claude-opus-5-5-high'), ('Claude Opus 5.5', 'High'));
+      expect(ModelNameParser.parse('gemini-4-neon-xhigh'), ('Gemini 4 Neon', 'XHigh'));
+      expect(
+        ModelNameParser.parse('gemini-4-hydrogen-tiered-high'),
+        ('Gemini 4 Hydrogen Tiered', 'High'),
+      );
+      expect(ModelNameParser.parse('gpt-6.1-sol'), ('GPT-6.1 Sol', null));
+      expect(ModelNameParser.parse('claude-sonnet-4-5-20250929'), ('Claude Sonnet 4.5', null));
+      expect(ModelNameParser.parse(null), ('Other / system', null));
+    });
+
+    test('throws ProtoException on invalid wire type and safely skips in decoders', () {
+      final bad = Uint8List.fromList([(1 << 3) | 3]);
+      expect(() => parseFields(bad), throwsA(isA<ProtoException>()));
+      expect(decodeStepMeta(bad), (null, null));
+      expect(decodeGenMeta(bad), (null, null, null));
+    });
+  });
+
+  group('Antigravity plugin + IDE deduplication', () {
+    test('merges DB+transcript, dedupes App+IDE shared conv, filters IDE-only conv', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_ag_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final appDir = p.join(tmp.path, 'antigravity');
+      final ideDir = p.join(tmp.path, 'antigravity-ide');
+      Directory(p.join(appDir, 'conversations')).createSync(recursive: true);
+      Directory(p.join(appDir, 'brain', 'conv-1', '.system_generated', 'logs'))
+          .createSync(recursive: true);
+      Directory(p.join(ideDir, 'conversations')).createSync(recursive: true);
+
+      final accFile = File(p.join(tmp.path, 'google_accounts.json'));
+      accFile.writeAsStringSync(jsonEncode({'active': 'dev@example.com', 'old': []}));
+
+      final day1 = DateTime(2026, 12, 18, 10, 0).millisecondsSinceEpoch ~/ 1000;
+      final day2 = DateTime(2026, 12, 19, 14, 0).millisecondsSinceEpoch ~/ 1000;
+      final day3 = DateTime(2026, 12, 20, 2, 0).millisecondsSinceEpoch ~/ 1000;
+      final nowTs = DateTime(2026, 12, 21, 12, 0).millisecondsSinceEpoch / 1000.0;
+
+      // Conv 1: DB + transcript + session gap split (10m session + 25m session = 1500s)
+      final t0 = day1;
+      final t1 = day1 + 600;
+      final t2 = day1 + 2400;
+      final t2b = day1 + 3120;
+      final t3 = day1 + 3900;
+
+      createAgConvDb(
+        p.join(appDir, 'conversations', 'conv-1.db'),
+        [
+          (1, 15, makeStepMeta(t0, inp: 1000, out: 500, cache: 5000, visible: 200, thinking: 300)),
+          (2, 15, makeStepMeta(t1, inp: 2000, out: 400, cache: 0, visible: 400, thinking: 0)),
+          (4, 14, makeStepMeta(t2b)),
+          (5, 14, makeStepMeta(t3)),
+        ],
+        [
+          makeGenMeta(1000, 500, 5000, modelId: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon (High)'),
+        ],
+      );
+
+      // Duplicate copy of conv-1 in IDE root -> MUST NOT double count!
+      File(p.join(appDir, 'conversations', 'conv-1.db'))
+          .copySync(p.join(ideDir, 'conversations', 'conv-1.db'));
+
+      // IDE-only conversation -> only counted when includeAntigravityIde == true
+      createAgConvDb(
+        p.join(ideDir, 'conversations', 'ide-only.db'),
+        [(1, 15, makeStepMeta(day2, inp: 5000, out: 1000, cache: 4000))],
+        [makeGenMeta(5000, 1000, 4000, modelId: 'gemini-4-neon', displayName: 'Gemini 4 Neon (High)')],
+      );
+
+      // Conv 2 on day 3 (2M tokens, Night Owl, raw_summary title fallback)
+      createAgConvDb(
+        p.join(appDir, 'conversations', 'conv-2.db'),
+        [(1, 15, makeStepMeta(day3, inp: 500000, out: 100000, cache: 1400000))],
+        [makeGenMeta(500000, 100000, 1400000, modelId: 'claude-opus-5-5-medium')],
+      );
+
+      String isoUtc(int s) =>
+          DateTime.fromMillisecondsSinceEpoch(s * 1000, isUtc: true).toIso8601String();
+
+      final trFile = File(
+        p.join(appDir, 'brain', 'conv-1', '.system_generated', 'logs', 'transcript_full.jsonl'),
+      );
+      trFile.writeAsStringSync([
+        jsonEncode({
+          'step_index': 0,
+          'type': 'USER_INPUT',
+          'created_at': isoUtc(t0),
+          'content': '<USER_REQUEST>Build app</USER_REQUEST><ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>',
+        }),
+        jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'created_at': isoUtc(t0),
+          'model': 'gemini-4-carbon-high',
+          'input_tokens': '1000',
+          'cache_read_tokens': '5000',
+          'output_tokens': '500',
+          'tool_calls': [
+            {'name': 'read_file', 'args': {'Path': r'C:\skills\flutter-expert\SKILL.md'}},
+            {'name': 'view_file', 'args': {'Path': '/skills/frontend-design/skill.md'}},
+          ],
+        }),
+        jsonEncode({
+          'step_index': 2,
+          'type': 'PLANNER_RESPONSE',
+          'created_at': isoUtc(t1),
+          'model': 'claude-opus-5-5-high',
+          'input_tokens': 2000,
+          'cache_read_tokens': 0,
+          'output_tokens': 400,
+        }),
+        jsonEncode({
+          'step_index': 3,
+          'type': 'PLANNER_RESPONSE',
+          'created_at': isoUtc(t2),
+          'model': 'gemini-4-neon-xhigh',
+          'input_tokens': 3000,
+          'cache_read_tokens': 1000,
+          'output_tokens': 600,
+        }),
+        '{"step_index": 99, "truncated',
+      ].join('\n'));
+
+      createAgSummariesDb(p.join(appDir, 'conversation_summaries.db'), [
+        ['conv-1', 'Main Project Chat', '', '["file:///c%3A/Users/me/Speedometer"]', '', '', '2026-12-18', Uint8List(0)],
+        ['conv-2', '', '', '["file:///c%3A/Users/me/Other"]', '', '', '2026-12-20', encodeBytesField(1, utf8.encode('Raw Proto Title'))],
+      ]);
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final plugin = AntigravityPlugin(
+        appDir: appDir,
+        ideDir: ideDir,
+        accountsFile: accFile.path,
+        includeIde: true,
+      );
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [plugin],
+        settings: const FlexSettings(
+          includeAntigravityIde: true,
+          enabledSources: {'antigravity'},
+        ),
+      );
+
+      final res = await engine.scanAll(now: nowTs);
+      final viewWithIde = res.snapshot.viewFor('antigravity');
+
+      // conv-1: 6500 + 2400 + 4600 = 13500 (shared in IDE -> NOT doubled!)
+      // conv-2: 2000000
+      // ide-only: 10000
+      expect(viewWithIde.totals.tokens, 13500 + 2000000 + 10000);
+      expect(viewWithIde.totals.thinking, 300); // thinking preserved, not added
+      expect(viewWithIde.headline.longestStreak, 3);
+      expect(viewWithIde.headline.currentStreak, 3);
+      expect(viewWithIde.headline.longestSessionSec, 1500);
+      expect(viewWithIde.skills.explored, 2);
+      expect(viewWithIde.skills.used, 2);
+
+      final c1 = viewWithIde.chats.firstWhere((c) => c.id == 'conv-1');
+      expect(c1.originMask, 3); // both app (1) and ide (2)
+      expect(c1.tokens, 13500);
+
+      final c2 = viewWithIde.chats.firstWhere((c) => c.id == 'conv-2');
+      expect(c2.title, 'Raw Proto Title');
+
+      // Now turn OFF IDE toggle -> ide-only excluded, shared conv-1 stays intact!
+      engine.updateSettings(engine.settings.copyWith(includeAntigravityIde: false));
+      final viewNoIde = engine.buildSnapshot(now: nowTs).viewFor('antigravity');
+      expect(viewNoIde.totals.tokens, 13500 + 2000000);
+      expect(viewNoIde.chats.any((c) => c.id == 'ide-only'), isFalse);
+      expect(viewNoIde.chats.any((c) => c.id == 'conv-1'), isTrue);
+    });
+  });
+
+  group('Codex plugin (records, token_count-only, zstd, incremental, auth)', () {
+    test('extracts records + tc-only deltas + zstd + JWT email without storing tokens', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_codex_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final sessDir = p.join(tmp.path, 'sessions', '2026', '12', '20');
+      Directory(sessDir).createSync(recursive: true);
+
+      // Fake auth.json with base64url JWT payload containing ONLY email
+      final jwtHeader = CryptoEnvelope.encodeBase64UrlNoPad(utf8.encode('{"alg":"none"}'));
+      final jwtPayload = CryptoEnvelope.encodeBase64UrlNoPad(
+        utf8.encode('{"email":"alice@example.com","sub":"123"}'),
+      );
+      File(p.join(tmp.path, 'auth.json')).writeAsStringSync(
+        jsonEncode({
+          'tokens': {
+            'account_id': 'acc-1111-2222',
+            'id_token': '$jwtHeader.$jwtPayload.sig',
+            'access_token': 'SECRET_NEVER_STORE',
+          },
+        }),
+      );
+
+      createCodexStateDb(p.join(tmp.path, 'state_5.sqlite'), [
+        ['sess-rec', 'Codex Records Chat', 'first msg', r'C:\proj\Alpha', 'gpt-6.1-sol', 'high', 'acc-1111-2222', ''],
+        ['sess-tc', 'Codex Legacy TC Chat', 'old msg', r'C:\proj\Beta', 'gpt-5.6-terra', 'medium', '', ''],
+      ]);
+
+      // 1. Plain rollout with token_usage_record (including duplicate response_id)
+      final recLines = [
+        jsonEncode({
+          'timestamp': '2026-12-20T10:00:00Z',
+          'type': 'session_meta',
+          'payload': {
+            'id': 'sess-rec',
+            'timestamp': '2026-12-20T10:00:00Z',
+            'cwd': r'C:\proj\Alpha',
+            'creator_account_id': 'acc-1111-2222',
+          },
+        }),
+        jsonEncode({
+          'timestamp': '2026-12-20T10:00:10Z',
+          'type': 'turn_context',
+          'payload': {'model': 'gpt-6.1-sol', 'effort': 'high'},
+        }),
+        jsonEncode({
+          'timestamp': '2026-12-20T10:00:20Z',
+          'type': 'token_usage_record',
+          'payload': {
+            'response_id': 'resp_1',
+            'model': null,
+            'usage': {
+              'input_tokens': 10000, // includes 7000 cached -> fresh input = 3000
+              'cached_input_tokens': 7000,
+              'cache_write_input_tokens': 0,
+              'output_tokens': 500, // includes 200 reasoning
+              'reasoning_output_tokens': 200,
+              'total_tokens': 10500,
+            },
+          },
+        }),
+        // Duplicate response_id -> must be deduped!
+        jsonEncode({
+          'timestamp': '2026-12-20T10:00:20Z',
+          'type': 'token_usage_record',
+          'payload': {
+            'response_id': 'resp_1',
+            'usage': {
+              'input_tokens': 10000,
+              'cached_input_tokens': 7000,
+              'cache_write_input_tokens': 0,
+              'output_tokens': 500,
+              'reasoning_output_tokens': 200,
+              'total_tokens': 10500,
+            },
+          },
+        }),
+      ];
+      final recFile = File(p.join(sessDir, 'rollout-rec.jsonl'));
+      recFile.writeAsStringSync('${recLines.join('\n')}\n');
+
+      // 2. Zstd-compressed rollout with token_count only (dup + negative reset + legacy account + rate_limits)
+      final tcLines = [
+        jsonEncode({
+          'timestamp': '2026-12-19T08:00:00Z',
+          'type': 'session_meta',
+          'payload': {'id': 'sess-tc', 'timestamp': '2026-12-19T08:00:00Z', 'cwd': r'C:\proj\Beta'},
+        }),
+        // Event 1: total 1000 (in=800 incl 300 cached, out=200)
+        jsonEncode({
+          'timestamp': '2026-12-19T08:01:00Z',
+          'type': 'event_msg',
+          'payload': {
+            'type': 'token_count',
+            'info': {
+              'total_token_usage': {
+                'input_tokens': 800,
+                'cached_input_tokens': 300,
+                'cache_write_input_tokens': 0,
+                'output_tokens': 200,
+                'reasoning_output_tokens': 50,
+              },
+              'last_token_usage': {
+                'input_tokens': 800,
+                'cached_input_tokens': 300,
+                'cache_write_input_tokens': 0,
+                'output_tokens': 200,
+                'reasoning_output_tokens': 50,
+              },
+            },
+          },
+        }),
+        // Event 2: duplicate unchanged total -> zero delta, skipped
+        jsonEncode({
+          'timestamp': '2026-12-19T08:01:05Z',
+          'type': 'event_msg',
+          'payload': {
+            'type': 'token_count',
+            'info': {
+              'total_token_usage': {
+                'input_tokens': 800,
+                'cached_input_tokens': 300,
+                'cache_write_input_tokens': 0,
+                'output_tokens': 200,
+                'reasoning_output_tokens': 50,
+              },
+            },
+          },
+        }),
+        // Event 3: counter reset lower -> uses last_token_usage (400 in incl 100 cached, 100 out = 500)
+        jsonEncode({
+          'timestamp': '2026-12-19T08:02:00Z',
+          'type': 'event_msg',
+          'payload': {
+            'type': 'token_count',
+            'info': {
+              'total_token_usage': {
+                'input_tokens': 400,
+                'cached_input_tokens': 100,
+                'cache_write_input_tokens': 0,
+                'output_tokens': 100,
+                'reasoning_output_tokens': 0,
+              },
+              'last_token_usage': {
+                'input_tokens': 400,
+                'cached_input_tokens': 100,
+                'cache_write_input_tokens': 0,
+                'output_tokens': 100,
+                'reasoning_output_tokens': 0,
+              },
+            },
+            'rate_limits': {
+              'plan_type': 'plus',
+              'primary': {'used_percent': 42.5, 'window_minutes': 300},
+            },
+          },
+        }),
+      ];
+      final compressed = const ZstdCodec().encode(
+        Uint8List.fromList(utf8.encode('${tcLines.join('\n')}\n')),
+      );
+      File(p.join(sessDir, 'rollout-tc.jsonl.zst')).writeAsBytesSync(compressed);
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final plugin = CodexPlugin(codexDir: tmp.path);
+      final acc = await plugin.currentAccount();
+      expect(acc?.accountKey, 'codex:acc-1111-2222');
+      expect(acc?.email, 'alice@example.com');
+
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [plugin],
+        settings: const FlexSettings(enabledSources: {'codex'}),
+      );
+
+      final res1 = await engine.scanAll();
+      final v1 = res1.snapshot.viewFor('codex');
+      // rec: 10500 (in=3000, cr=7000, out=500); tc: 1000 + 500 = 1500 -> total 12000
+      expect(v1.totals.tokens, 12000);
+      expect(v1.totals.input, 3000 + 500 + 300);
+      expect(v1.totals.cacheRead, 7000 + 300 + 100);
+      expect(v1.totals.output, 500 + 200 + 100);
+      expect(v1.totals.thinking, 250);
+      expect(v1.codexLimits?['limits']?['plan_type'], 'plus');
+
+      // Append a new record incrementally to plain .jsonl and rescan
+      recFile.writeAsStringSync(
+        '${jsonEncode({
+          'timestamp': '2026-12-20T10:01:00Z',
+          'type': 'token_usage_record',
+          'payload': {
+            'response_id': 'resp_2',
+            'model': 'gpt-6.3-astra',
+            'usage': {
+              'input_tokens': 2000,
+              'cached_input_tokens': 500,
+              'cache_write_input_tokens': 0,
+              'output_tokens': 300,
+              'reasoning_output_tokens': 0,
+              'total_tokens': 2300,
+            },
+          },
+        })}\n',
+        mode: FileMode.append,
+      );
+
+      final res2 = await engine.scanAll();
+      expect(res2.changed, isTrue);
+      expect(res2.snapshot.viewFor('codex').totals.tokens, 12000 + 2300);
+    });
+  });
+
+  group('Claude Code plugin', () {
+    test('dedupes message.id:requestId, skips synthetic, reads summary and sidechain', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_claude_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final projDir = p.join(tmp.path, 'projects', 'demo');
+      Directory(projDir).createSync(recursive: true);
+
+      final claudeJson = File(p.join(tmp.path, '.claude.json'));
+      claudeJson.writeAsStringSync(
+        jsonEncode({
+          'oauthAccount': {
+            'emailAddress': 'bob@example.com',
+            'accountUuid': 'uuid-bob',
+          },
+        }),
+      );
+
+      final lines = [
+        jsonEncode({
+          'type': 'summary',
+          'sessionId': 'cc-sess-1',
+          'summary': 'Refactor Payment Pipeline',
+          'timestamp': '2026-12-20T09:00:00Z',
+          'cwd': r'C:\code\Payments',
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'sessionId': 'cc-sess-1',
+          'requestId': 'req_1',
+          'timestamp': '2026-12-20T09:01:00Z',
+          'cwd': r'C:\code\Payments',
+          'isSidechain': true,
+          'message': {
+            'id': 'msg_1',
+            'model': 'claude-sonnet-4-5-20250929',
+            'content': [
+              {'type': 'tool_use', 'name': 'Bash'},
+            ],
+            'usage': {
+              'input_tokens': 1000,
+              'cache_creation_input_tokens': 2000,
+              'cache_read_input_tokens': 5000,
+              'output_tokens': 400,
+            },
+          },
+        }),
+        // Duplicate msg_1:req_1 -> deduped
+        jsonEncode({
+          'type': 'assistant',
+          'sessionId': 'cc-sess-1',
+          'requestId': 'req_1',
+          'timestamp': '2026-12-20T09:01:01Z',
+          'message': {
+            'id': 'msg_1',
+            'model': 'claude-sonnet-4-5-20250929',
+            'usage': {
+              'input_tokens': 1000,
+              'cache_creation_input_tokens': 2000,
+              'cache_read_input_tokens': 5000,
+              'output_tokens': 400,
+            },
+          },
+        }),
+        // Synthetic -> skipped
+        jsonEncode({
+          'type': 'assistant',
+          'sessionId': 'cc-sess-1',
+          'requestId': 'req_syn',
+          'timestamp': '2026-12-20T09:02:00Z',
+          'message': {
+            'id': 'msg_syn',
+            'model': '<synthetic>',
+            'usage': {'input_tokens': 99999, 'output_tokens': 99999},
+          },
+        }),
+      ];
+      File(p.join(projDir, 'cc-sess-1.jsonl')).writeAsStringSync('${lines.join('\n')}\n');
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final plugin = ClaudeCodePlugin(
+        projectRoots: [p.join(tmp.path, 'projects')],
+        claudeJsonPath: claudeJson.path,
+      );
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [plugin],
+        settings: const FlexSettings(enabledSources: {'claude_code'}),
+      );
+
+      final res = await engine.scanAll();
+      final v = res.snapshot.viewFor('claude_code');
+      expect(v.totals.tokens, 1000 + 2000 + 5000 + 400);
+      expect(v.totals.cacheWrite, 2000);
+      expect(v.totals.calls, 1);
+      expect(v.chats.single.title, 'Refactor Payment Pipeline');
+      expect(v.chats.single.agentName, 'sidechain');
+      expect(v.tools.single.name, 'Bash');
+      expect(res.snapshot.accounts.single.email, 'bob@example.com');
+    });
+  });
+
+  group('AccountRegistry swap prompts', () {
+    test('prompts on new account and re-prompts on swap back when excluded with ask_again', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_acc_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final accFile = File(p.join(tmp.path, 'google_accounts.json'));
+      accFile.writeAsStringSync(jsonEncode({'active': 'one@example.com', 'old': []}));
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final plugin = AntigravityPlugin(
+        appDir: p.join(tmp.path, 'ag'),
+        ideDir: p.join(tmp.path, 'ide'),
+        accountsFile: accFile.path,
+      );
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [plugin],
+        settings: const FlexSettings(enabledSources: {'antigravity'}),
+      );
+
+      // First run: account 1 included with no blocking prompt
+      final r1 = await engine.scanAll();
+      expect(r1.prompts, isEmpty);
+      expect(engine.accounts.listAccounts().single.status, AccountStatus.included);
+
+      // User swaps to account 2 -> emits prompt!
+      accFile.writeAsStringSync(jsonEncode({'active': 'two@example.com', 'old': ['one@example.com']}));
+      final r2 = await engine.scanAll();
+      expect(r2.prompts.length, 1);
+      expect(r2.prompts.single.account.accountKey, 'antigravity:two@example.com');
+
+      // User clicks "Not now" -> excluded + askAgain=true
+      engine.answerAccountPrompt('antigravity', 'antigravity:two@example.com', include: false);
+
+      // Still on account 2 -> do not nag continuously
+      final r3 = await engine.scanAll();
+      expect(r3.prompts, isEmpty);
+
+      // Swap back to account 1, then swap to account 2 again -> asks again!
+      accFile.writeAsStringSync(jsonEncode({'active': 'one@example.com', 'old': ['two@example.com']}));
+      await engine.scanAll();
+      accFile.writeAsStringSync(jsonEncode({'active': 'two@example.com', 'old': ['one@example.com']}));
+      final r4 = await engine.scanAll();
+      expect(r4.prompts.length, 1);
+      expect(r4.prompts.single.account.accountKey, 'antigravity:two@example.com');
+
+      // User clicks "Add" -> included permanently
+      engine.answerAccountPrompt('antigravity', 'antigravity:two@example.com', include: true);
+      final acc2 = engine.accounts
+          .listAccounts()
+          .firstWhere((a) => a.accountKey == 'antigravity:two@example.com');
+      expect(acc2.status, AccountStatus.included);
+      expect(acc2.askAgain, isFalse);
+
+      // Rename account label inline
+      engine.renameAccount('antigravity', 'antigravity:two@example.com', 'Work Account');
+      final renamed = engine.accounts
+          .listAccounts()
+          .firstWhere((a) => a.accountKey == 'antigravity:two@example.com');
+      expect(renamed.label, 'Work Account');
+    });
+  });
+
+  group('CryptoEnvelope, PairingConfig & Snapshot JSON', () {
+    test('round-trips encrypted snapshot, pairing URI, and relay keys', () async {
+      final key = CryptoEnvelope.generateKey();
+      final deviceId = CryptoEnvelope.generateDeviceId();
+      final pairing = PairingConfig(
+        deviceId: deviceId,
+        key: key,
+        lanIps: const ['192.168.1.42', '10.0.0.5'],
+        port: 47615,
+        relayUrl: 'https://flex-t-relay.example.workers.dev',
+        pcName: 'MY-LAPTOP',
+      );
+
+      final parsedPairing = PairingConfig.parseUri(pairing.toUriString());
+      expect(parsedPairing.deviceId, deviceId);
+      expect(parsedPairing.key, key);
+      expect(parsedPairing.lanIps, ['192.168.1.42', '10.0.0.5']);
+      expect(parsedPairing.port, 47615);
+      expect(parsedPairing.relayUrl, 'https://flex-t-relay.example.workers.dev');
+      expect(parsedPairing.pcName, 'MY-LAPTOP');
+
+      final channel = await CryptoEnvelope.deriveChannel(key, deviceId);
+      final writeTok = await CryptoEnvelope.deriveWriteToken(key);
+      expect(channel.length, 32);
+      expect(writeTok.length, greaterThanOrEqualTo(32));
+
+      final snap = Snapshot(
+        version: 7,
+        generatedAt: 1797950000.0,
+        pcName: 'STUDIO-PC',
+        profile: const ProfileConfig(name: 'Alex Rivera', handle: 'alexcodes'),
+        accounts: const [
+          AccountInfo(
+            source: 'codex',
+            accountKey: 'codex:abc',
+            label: 'alex@example.com',
+            email: 'alex@example.com',
+            tokens: 123456,
+            chatCount: 4,
+          ),
+        ],
+        views: {'all': StatsView.empty(1797950000.0)},
+      );
+
+      final env = await CryptoEnvelope.sealJson(snap.toJson(), key, updatedAtSec: 1797950000);
+      expect(env['v'], 1);
+      final decrypted = await CryptoEnvelope.openJson(env, key);
+      final restored = Snapshot.fromJson(decrypted);
+      expect(restored.version, 7);
+      expect(restored.profile.name, 'Alex Rivera');
+      expect(restored.accounts.single.tokens, 123456);
+
+      // Wrong key must fail authentication
+      final wrongKey = CryptoEnvelope.generateKey();
+      expect(
+        () => CryptoEnvelope.openJson(env, wrongKey),
+        throwsA(anything),
+      );
+    });
+  });
+}

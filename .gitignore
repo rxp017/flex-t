@@ -1,0 +1,43 @@
+# Build & tool caches
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter generated / binaries
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/
+app/macos/Flutter/ephemeral/
+app/android/.gradle/
+app/android/local.properties
+app/android/key.properties
+*.jks
+*.keystore
+dist/
+installer/Output/
+*.log
+
+# Legacy web oracle personal/runtime files
+legacy-web/
+packages/flex_core/bin/verify.dart
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets / env / local DBs
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+sync.json
