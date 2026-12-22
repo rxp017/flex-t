@@ -90,12 +90,13 @@ jobs:
           cache: true
 
       - name: Configure optional Android release keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/flext-release.jks"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/flext-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/flext-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/flext-release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Analyze and build release APK
         working-directory: app
