@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/app_controller.dart';
+import '../../update/app_version.dart';
 import '../liquid/liquid.dart';
+import '../widgets/update_modal.dart';
 
-const String _kRepoUrl = 'https://github.com/rxp017/flex-t';
+const String _kRepoUrl = kFlexTRepoUrl;
 
 /// Apple System Settings-inspired Settings screen with inset-grouped Liquid Glass sections:
 /// Profile, Appearance (Theme & Visual Effects), General, Accounts, Pricing Estimates, and About.
@@ -355,7 +357,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 footer:
-                    'Click the pencil next to any account to rename it. Antigravity logs do not embed account emails per chat, so conversations attach to the account active when indexed.',
+                    'Click the pencil next to any account to rename it. Antigravity App and Antigravity IDE accounts are detected separately and overlapping chats are counted once.',
                 children: accounts.isEmpty
                     ? [
                         const LiquidListRow(
@@ -417,31 +419,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 22),
 
-              // 6. About
-              LiquidListSection(
-                header: 'About',
-                children: [
-                  const LiquidListRow(
-                    leading: FlexBrandMark(size: 28, tile: true),
-                    title: 'Flex T.',
-                    subtitle: '100% local AI token analytics',
-                    valueText: 'v0.1.0',
-                  ),
-                  LiquidListRow(
-                    icon: CupertinoIcons.link,
-                    iconColor: palette.blue,
-                    title: 'GitHub Repository',
-                    subtitle: _copiedRepoUrl ? 'Link copied & opened' : _kRepoUrl,
-                    showChevron: true,
-                    onTap: _openRepo,
-                  ),
-                  const LiquidListRow(
-                    icon: CupertinoIcons.doc_text_fill,
-                    iconColor: Color(0xFF8E8E93),
-                    title: 'License',
-                    valueText: 'MIT Open Source',
-                  ),
-                ],
+              // 6. About & Software Updates
+              ListenableBuilder(
+                listenable: ctrl.updateService,
+                builder: (context, _) {
+                  final updater = ctrl.updateService;
+                  final avail = updater.availableUpdate;
+                  final updateSubtitle = avail != null
+                      ? 'Version ${avail.version} is ready to install'
+                      : updater.errorMessage ??
+                          updater.statusMessage ??
+                          'Checks GitHub Releases automatically';
+                  return LiquidListSection(
+                    header: 'About',
+                    children: [
+                      const LiquidListRow(
+                        leading: FlexBrandMark(size: 28, tile: true),
+                        title: 'Flex T.',
+                        subtitle: '100% local AI token analytics',
+                        valueText: 'v$kFlexTVersion',
+                      ),
+                      LiquidListRow(
+                        icon: CupertinoIcons.arrow_down_circle_fill,
+                        iconColor: avail != null ? palette.teal : palette.blue,
+                        title: 'Software Update',
+                        subtitle: updateSubtitle,
+                        trailing: LiquidButton(
+                          label: updater.isChecking
+                              ? 'Checking...'
+                              : avail != null
+                                  ? 'Update v${avail.version}'
+                                  : 'Check now',
+                          compact: true,
+                          busy: updater.isChecking,
+                          variant: avail != null
+                              ? LiquidButtonVariant.filled
+                              : LiquidButtonVariant.glass,
+                          color: avail != null ? palette.teal : null,
+                          onPressed: updater.isChecking
+                              ? null
+                              : avail != null
+                                  ? () {
+                                      showLiquidDialog<void>(
+                                        context: context,
+                                        maxWidth: 460,
+                                        builder: (_) => UpdateModal(
+                                          updater: updater,
+                                          onBeforeExit:
+                                              ctrl.prepareForUpdateExit,
+                                        ),
+                                      );
+                                    }
+                                  : () => updater.checkForUpdates(manual: true),
+                        ),
+                      ),
+                      LiquidListRow(
+                        icon: CupertinoIcons.link,
+                        iconColor: palette.blue,
+                        title: 'GitHub Repository',
+                        subtitle:
+                            _copiedRepoUrl ? 'Link copied & opened' : _kRepoUrl,
+                        showChevron: true,
+                        onTap: _openRepo,
+                      ),
+                      const LiquidListRow(
+                        icon: CupertinoIcons.doc_text_fill,
+                        iconColor: Color(0xFF8E8E93),
+                        title: 'License',
+                        valueText: 'MIT Open Source',
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),

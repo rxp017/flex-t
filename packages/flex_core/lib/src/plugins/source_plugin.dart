@@ -23,4 +23,11 @@ abstract class SourcePlugin {
 
   /// Returns the currently signed-in account for this tool, if detectable.
   Future<AccountInfo?> currentAccount();
+
+  /// Active accounts keyed by surface slot (e.g. `'default'`, or `'app'` / `'ide'`).
+  Future<Map<String, AccountInfo>> currentAccountsBySlot() async {
+    final acc = await currentAccount();
+    if (acc == null || acc.accountKey.isEmpty) return const {};
+    return {'default': acc};
+  }
 }

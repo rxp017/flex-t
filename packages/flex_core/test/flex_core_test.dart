@@ -344,6 +344,197 @@ void main() {
       expect(viewNoIde.chats.any((c) => c.id == 'ide-only'), isFalse);
       expect(viewNoIde.chats.any((c) => c.id == 'conv-1'), isTrue);
     });
+
+    test(
+      'detects separate App and IDE accounts, dedupes .ide_migration copies, repairs v1 DB, and prompts on per-slot swap',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('flex_ag_dual_test_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final appDir = p.join(tmp.path, 'antigravity');
+        final ideDir = p.join(tmp.path, 'antigravity-ide');
+        final appRoaming = p.join(tmp.path, 'roaming_app');
+        final ideRoaming = p.join(tmp.path, 'roaming_ide');
+
+        Directory(p.join(appDir, 'conversations')).createSync(recursive: true);
+        Directory(p.join(ideDir, 'conversations')).createSync(recursive: true);
+        Directory(p.join(ideDir, 'brain', 'conv-migrated', '.system_generated', 'logs'))
+            .createSync(recursive: true);
+        Directory(appRoaming).createSync(recursive: true);
+        Directory(p.join(ideRoaming, 'User', 'globalStorage'))
+            .createSync(recursive: true);
+
+        // Antigravity App roaming storage -> alice@example.com
+        final appStorage = File(p.join(appRoaming, 'app_storage.json'));
+        appStorage.writeAsStringSync(
+          jsonEncode({
+            'agy.onboarding.lastLoginUsername': 'alice@example.com',
+          }),
+        );
+
+        // Antigravity IDE state.vscdb -> nested base64 userStatus protobuf for bob@example.com
+        void writeIdeVscdb(String email, List<String> trajIds) {
+          final vscPath = p.join(ideRoaming, 'User', 'globalStorage', 'state.vscdb');
+          final vdb = sqlite3.open(vscPath);
+          try {
+            vdb.execute(
+              'CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value BLOB)',
+            );
+            final inner = encodeBytesField(1, utf8.encode('Bob Builder')) +
+                encodeBytesField(2, utf8.encode(email));
+            final innerB64 = base64.encode(inner);
+            final outer = encodeBytesField(1, utf8.encode('userStatusSentinelKey')) +
+                encodeBytesField(2, utf8.encode(innerB64));
+            vdb.execute(
+              'INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)',
+              ['antigravityUnifiedStateSync.userStatus', base64.encode(outer)],
+            );
+            final trajRaw = utf8.encode(trajIds.join(' '));
+            vdb.execute(
+              'INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)',
+              [
+                'antigravityUnifiedStateSync.trajectorySummaries',
+                base64.encode(trajRaw),
+              ],
+            );
+          } finally {
+            vdb.close();
+          }
+        }
+
+        writeIdeVscdb('bob@example.com', ['conv-migrated', 'conv-shared']);
+
+        final day1 = DateTime(2026, 12, 18, 10, 0).millisecondsSinceEpoch ~/ 1000;
+        final nowTs = DateTime(2026, 12, 21, 12, 0).millisecondsSinceEpoch / 1000.0;
+
+        // 1) Pure App chat: 10,000 tokens -> alice@example.com, originMask=1
+        createAgConvDb(
+          p.join(appDir, 'conversations', 'conv-app.db'),
+          [(1, 15, makeStepMeta(day1, inp: 4000, out: 1000, cache: 5000))],
+          [makeGenMeta(4000, 1000, 5000, modelId: 'gemini-4-neon-high')],
+        );
+
+        // 2) Migrated IDE chat (.ide_migration copied DB to appDir + .done marker, transcript only in ideDir):
+        //    20,000 tokens -> MUST count strictly ONCE, originMask=2, attributed to bob@example.com
+        createAgConvDb(
+          p.join(ideDir, 'conversations', 'conv-migrated.db'),
+          [(1, 15, makeStepMeta(day1 + 100, inp: 8000, out: 2000, cache: 10000))],
+          [makeGenMeta(8000, 2000, 10000, modelId: 'gemini-4-carbon-high')],
+        );
+        File(p.join(ideDir, 'conversations', 'conv-migrated.db'))
+            .copySync(p.join(appDir, 'conversations', 'conv-migrated.db'));
+        File(p.join(ideDir, 'conversations', '.conv-migrated.done'))
+            .writeAsStringSync('');
+        File(
+          p.join(ideDir, 'brain', 'conv-migrated', '.system_generated', 'logs', 'transcript_full.jsonl'),
+        ).writeAsStringSync(
+          '${jsonEncode({'step_index': 0, 'type': 'USER_INPUT', 'content': 'IDE task'})}\n',
+        );
+
+        // 3) Cross-surface chat: started in IDE (step 1 = 3,000) and continued in App (step 2 = 7,000):
+        //    Step 1 repeats in both DBs -> MUST count ONCE (bob@example.com), step 2 counts ONCE (alice@example.com)
+        createAgConvDb(
+          p.join(ideDir, 'conversations', 'conv-shared.db'),
+          [(1, 15, makeStepMeta(day1 + 200, inp: 1000, out: 500, cache: 1500))],
+          [makeGenMeta(1000, 500, 1500, modelId: 'gemini-4-neon-high')],
+        );
+        createAgConvDb(
+          p.join(appDir, 'conversations', 'conv-shared.db'),
+          [
+            (1, 15, makeStepMeta(day1 + 200, inp: 1000, out: 500, cache: 1500)),
+            (2, 15, makeStepMeta(day1 + 400, inp: 2000, out: 1000, cache: 4000)),
+          ],
+          [
+            makeGenMeta(1000, 500, 1500, modelId: 'gemini-4-neon-high'),
+            makeGenMeta(2000, 1000, 4000, modelId: 'claude-opus-5-5-high'),
+          ],
+        );
+
+        final db = FlexIndexDb.openInMemory();
+        addTearDown(db.close);
+
+        // Simulate an upgraded v0.1.0 DB where initial scan was done and everything was stamped under bob@example.com with origin_mask=3
+        db.setMeta('initial_scan_done', '1');
+        db.ensureAccount(
+          source: 'antigravity',
+          accountKey: 'antigravity:bob@example.com',
+          label: 'bob@example.com',
+          email: 'bob@example.com',
+        );
+        db.ensureAccount(
+          source: 'antigravity',
+          accountKey: 'antigravity:stale-cli@example.com',
+          label: 'stale-cli@example.com',
+          email: 'stale-cli@example.com',
+        );
+
+        final plugin = AntigravityPlugin(
+          appDir: appDir,
+          ideDir: ideDir,
+          appRoamingDir: appRoaming,
+          ideRoamingDir: ideRoaming,
+          includeIde: true,
+        );
+        final engine = FlexEngine(
+          indexDb: db,
+          plugins: [plugin],
+          settings: const FlexSettings(
+            includeAntigravityIde: true,
+            enabledSources: {'antigravity'},
+          ),
+        );
+
+        final det = await plugin.detect();
+        expect(det.itemCount, 3);
+        expect(det.ideDetected, isTrue);
+        expect(det.ideItemCount, 2);
+        expect(det.summary, contains('2 deduplicated'));
+
+        final res = await engine.scanAll(now: nowTs);
+        // v2 attribution migration auto-includes both existing laptop accounts without blocking on a pending prompt
+        expect(res.prompts, isEmpty);
+
+        final viewAll = res.snapshot.viewFor('antigravity');
+        // Total = 10,000 (app) + 20,000 (migrated IDE, counted ONCE) + 3,000 (shared step 1, ONCE) + 7,000 (shared step 2) = 40,000
+        expect(viewAll.totals.tokens, 40000);
+
+        final accs = {for (final a in res.snapshot.accounts) a.accountKey: a};
+        expect(accs.containsKey('antigravity:stale-cli@example.com'), isFalse);
+        expect(accs['antigravity:alice@example.com']?.tokens, 17000); // 10k + 7k
+        expect(accs['antigravity:alice@example.com']?.status, AccountStatus.included);
+        expect(accs['antigravity:bob@example.com']?.tokens, 23000); // 20k + 3k
+        expect(accs['antigravity:bob@example.com']?.status, AccountStatus.included);
+
+        final cMigrated = viewAll.chats.firstWhere((c) => c.id == 'conv-migrated');
+        expect(cMigrated.originMask, 2);
+        final cShared = viewAll.chats.firstWhere((c) => c.id == 'conv-shared');
+        expect(cShared.originMask, 3);
+        expect(cShared.tokens, 10000);
+
+        // Toggling "Include Antigravity IDE" OFF cleanly excludes .ide_migration-mirrored IDE chat!
+        engine.updateSettings(engine.settings.copyWith(includeAntigravityIde: false));
+        final viewNoIde = engine.buildSnapshot(now: nowTs).viewFor('antigravity');
+        expect(viewNoIde.totals.tokens, 20000); // 10k (app) + 10k (shared continued in App)
+        expect(viewNoIde.chats.any((c) => c.id == 'conv-migrated'), isFalse);
+
+        // Re-enable IDE and verify no false swap prompts on a steady rescan
+        engine.updateSettings(engine.settings.copyWith(includeAntigravityIde: true));
+        final steady = await engine.scanAll(now: nowTs);
+        expect(steady.prompts, isEmpty);
+
+        // Now swap Antigravity App account alice -> charlie; verify prompt fires ONLY for charlie!
+        appStorage.writeAsStringSync(
+          jsonEncode({
+            'agy.onboarding.lastLoginUsername': 'charlie@example.com',
+          }),
+        );
+        // Bump file mtime/size so cache invalidates immediately
+        appStorage.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+        final swapped = await engine.scanAll(now: nowTs);
+        expect(swapped.prompts.length, 1);
+        expect(swapped.prompts.first.account.accountKey, 'antigravity:charlie@example.com');
+      },
+    );
   });
 
   group('Codex plugin (records, token_count-only, zstd, incremental, auth)', () {

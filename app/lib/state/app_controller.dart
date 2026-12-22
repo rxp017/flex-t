@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import '../ui/liquid/liquid_glass.dart';
+import '../update/update_service.dart';
 import 'engine_isolate.dart';
 import 'settings_store.dart';
 import 'tray_window_service.dart';
@@ -21,9 +22,11 @@ class AppController extends ChangeNotifier {
   AppController({
     SettingsStore? settingsStore,
     TrayWindowService? trayService,
+    UpdateService? updateService,
     bool autoStart = true,
   })  : _settingsStore = settingsStore ?? SettingsStore(),
-        _trayService = trayService {
+        _trayService = trayService,
+        updateService = updateService ?? UpdateService() {
     if (autoStart) {
       unawaited(initialize());
     }
@@ -60,9 +63,14 @@ class AppController extends ChangeNotifier {
     bool includeCache = true,
     ThemeMode themeMode = ThemeMode.dark,
     LiquidEffectsMode effects = LiquidEffectsMode.auto,
+    UpdateService? updateService,
     ChatDetail? Function(String source, String convId)? chatDetailLoader,
   }) {
-    final c = AppController(autoStart: false, trayService: null);
+    final c = AppController(
+      autoStart: false,
+      trayService: null,
+      updateService: updateService,
+    );
     c._settings = (settings ??
             AppSettingsData(
               profile: snapshot.profile,
@@ -131,6 +139,7 @@ class AppController extends ChangeNotifier {
 
   final SettingsStore _settingsStore;
   final TrayWindowService? _trayService;
+  final UpdateService updateService;
   EngineIsolateClient? _engineClient;
   StreamSubscription<Map<String, dynamic>>? _engineSub;
   ChatDetail? Function(String source, String convId)? _fixtureChatDetailLoader;
@@ -249,6 +258,11 @@ class AppController extends ChangeNotifier {
     _detections = await _engineClient!.detect();
     _initialized = true;
     notifyListeners();
+
+    const demoEnv = String.fromEnvironment('FLEXT_DEMO');
+    if (demoEnv != '1' && demoEnv.toLowerCase() != 'true') {
+      updateService.startAutoCheck();
+    }
 
     if (_settings.onboardingDone) {
       await _engineClient!.rebuildSnapshot();
@@ -570,12 +584,23 @@ class AppController extends ChangeNotifier {
     return _engineClient!.chatDetail(source, convId);
   }
 
+  /// Gracefully releases isolate/SQLite & tray handles right before an in-place update exit.
+  Future<void> prepareForUpdateExit() async {
+    _badgeToastTimer?.cancel();
+    await _engineSub?.cancel();
+    _engineSub = null;
+    await _engineClient?.dispose();
+    _engineClient = null;
+    _trayService?.dispose();
+  }
+
   @override
   void dispose() {
     _badgeToastTimer?.cancel();
     unawaited(_engineSub?.cancel());
     unawaited(_engineClient?.dispose());
     _trayService?.dispose();
+    updateService.dispose();
     super.dispose();
   }
 }

@@ -92,6 +92,12 @@ class ViewerController extends ChangeNotifier {
       autoInit: false,
     );
     await ctrl.initialize();
+    if (directoryOverride == null) {
+      const demoEnv = String.fromEnvironment('FLEXT_DEMO');
+      if (demoEnv != '1' && demoEnv.toLowerCase() != 'true') {
+        dashboard.updateService.startAutoCheck();
+      }
+    }
     return ctrl;
   }
 

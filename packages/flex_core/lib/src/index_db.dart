@@ -74,6 +74,18 @@ abstract class IndexWriter {
     AccountStatus defaultStatus = AccountStatus.included,
   });
 
+  void reassignConvAccountAndOrigin({
+    required String source,
+    required String conv,
+    required String accountKey,
+    required int originMask,
+  });
+
+  void pruneEmptyAccounts(
+    String source, {
+    Set<String> keepAccountKeys = const {},
+  });
+
   void setMeta(String key, String value);
   String? getMeta(String key);
 
@@ -538,6 +550,48 @@ class FlexIndexDb implements IndexWriter {
       'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       [key, value],
     );
+  }
+
+  @override
+  void reassignConvAccountAndOrigin({
+    required String source,
+    required String conv,
+    required String accountKey,
+    required int originMask,
+  }) {
+    db.execute(
+      'UPDATE convs SET account_key = ?, origin_mask = ? WHERE source = ? AND conv = ?',
+      [accountKey, originMask, source, conv],
+    );
+    db.execute(
+      'UPDATE events SET account_key = ? WHERE source = ? AND conv = ?',
+      [accountKey, source, conv],
+    );
+  }
+
+  @override
+  void pruneEmptyAccounts(
+    String source, {
+    Set<String> keepAccountKeys = const {},
+  }) {
+    final rows = db.select(
+      'SELECT account_key FROM accounts WHERE source = ?',
+      [source],
+    );
+    for (final r in rows) {
+      final ak = r['account_key'] as String;
+      if (keepAccountKeys.contains(ak)) continue;
+      final hasEvents = db.select(
+        'SELECT 1 FROM events WHERE source = ? AND account_key = ? LIMIT 1',
+        [source, ak],
+      );
+      if (hasEvents.isEmpty) {
+        db.execute(
+          'DELETE FROM accounts WHERE source = ? AND account_key = ?',
+          [source, ak],
+        );
+      }
+    }
   }
 
   @override

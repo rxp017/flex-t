@@ -92,6 +92,7 @@ class FlexEngine {
   }) async {
     final sw = Stopwatch()..start();
     final knownBefore = accounts.snapshotKnownKeys();
+    final hadAgV2 = indexDb.getMeta('antigravity_attribution_v2') == '1';
     var anyChanged = false;
     final gapSec = settings.sessionGapMinutes * 60.0;
 
@@ -108,6 +109,12 @@ class FlexEngine {
         sessionGapSec: gapSec,
       );
       if (changed) anyChanged = true;
+    }
+
+    if (!hadAgV2 && indexDb.getMeta('antigravity_attribution_v2') == '1') {
+      for (final a in indexDb.listAccounts(source: 'antigravity')) {
+        knownBefore.add((a.source, a.accountKey));
+      }
     }
 
     final prompts = await accounts.checkForPrompts(

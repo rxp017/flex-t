@@ -101,6 +101,13 @@ class CodexPlugin implements SourcePlugin {
     }
   }
 
+  @override
+  Future<Map<String, AccountInfo>> currentAccountsBySlot() async {
+    final acc = await currentAccount();
+    if (acc == null || acc.accountKey.isEmpty) return const {};
+    return {'default': acc};
+  }
+
   static String _extractJwtEmailOnly(String? jwt) {
     if (jwt == null || jwt.isEmpty) return '';
     final segments = jwt.split('.');

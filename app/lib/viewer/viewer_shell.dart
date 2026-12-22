@@ -18,6 +18,8 @@ import '../ui/widgets/models_card.dart';
 import '../ui/widgets/projects_tools_row.dart';
 import '../ui/widgets/source_bar.dart';
 import '../ui/widgets/token_mix_card.dart';
+import '../ui/widgets/update_modal.dart';
+import '../update/app_version.dart';
 import 'qr_scan_page.dart';
 import 'viewer_controller.dart';
 
@@ -147,6 +149,7 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.controller.startForegroundPolling();
+      widget.controller.dashboardController.updateService.onAppResumed();
       if (widget.controller.pairing != null) {
         unawaited(widget.controller.refresh());
       }
@@ -154,6 +157,16 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
         state == AppLifecycleState.inactive) {
       widget.controller.stopForegroundPolling();
     }
+  }
+
+  void _openUpdateModal() {
+    showLiquidDialog<void>(
+      context: context,
+      maxWidth: 440,
+      builder: (_) => UpdateModal(
+        updater: widget.controller.dashboardController.updateService,
+      ),
+    );
   }
 
   Future<void> _submitPairingCode(String raw) async {
@@ -201,9 +214,11 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
     await showLiquidSheet<void>(
       context: context,
       builder: (ctx) => ListenableBuilder(
-        listenable: Listenable.merge([ctrl, dash]),
+        listenable: Listenable.merge([ctrl, dash, dash.updateService]),
         builder: (ctx, _) {
           final palette = LiquidPalette.of(ctx);
+          final updater = dash.updateService;
+          final avail = updater.availableUpdate;
           return SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 26),
             child: Column(
@@ -309,6 +324,42 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
+                const SizedBox(height: 16),
+                LiquidListSection(
+                  header: 'About & Updates',
+                  children: [
+                    const LiquidListRow(
+                      leading: FlexBrandMark(size: 26, tile: true),
+                      title: 'Flex T.',
+                      valueText: 'v$kFlexTVersion',
+                    ),
+                    LiquidListRow(
+                      icon: CupertinoIcons.arrow_down_circle_fill,
+                      iconColor: avail != null ? palette.teal : palette.blue,
+                      title: avail != null
+                          ? 'Update to v${avail.version}'
+                          : 'Check for updates',
+                      subtitle: updater.isChecking
+                          ? 'Checking GitHub Releases...'
+                          : avail != null
+                              ? 'New version ready to install'
+                              : updater.errorMessage ??
+                                  updater.statusMessage ??
+                                  'Checks GitHub Releases automatically',
+                      showChevron: true,
+                      onTap: updater.isChecking
+                          ? null
+                          : () {
+                              if (avail != null) {
+                                Navigator.of(ctx).pop();
+                                _openUpdateModal();
+                              } else {
+                                unawaited(updater.checkForUpdates(manual: true));
+                              }
+                            },
+                    ),
+                  ],
+                ),
               ],
             ),
           );
@@ -397,7 +448,11 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([ctrl, ctrl.dashboardController]),
+      listenable: Listenable.merge([
+        ctrl,
+        ctrl.dashboardController,
+        ctrl.dashboardController.updateService,
+      ]),
       builder: (context, _) {
         return Scaffold(
           backgroundColor: Colors.transparent,
@@ -428,6 +483,13 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (ctrl.dashboardController.updateService.showBanner) ...[
+                UpdateAvailableBanner(
+                  updater: ctrl.dashboardController.updateService,
+                  onOpenModal: _openUpdateModal,
+                ),
+                const SizedBox(height: 18),
+              ],
               const Center(
                 child: FlexBrandMark(size: 72, animate: true, tile: true),
               ),
@@ -825,6 +887,26 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
           )
         : null;
 
+    final updateBanner = dash.updateService.showBanner
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: UpdateAvailableBanner(
+              updater: dash.updateService,
+              onOpenModal: _openUpdateModal,
+            ),
+          )
+        : null;
+
+    final Widget? topBanner;
+    if (updateBanner != null && offlineBanner != null) {
+      topBanner = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [updateBanner, offlineBanner],
+      );
+    } else {
+      topBanner = updateBanner ?? offlineBanner;
+    }
+
     Widget padded(Widget child, {double bottom = 16}) => SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
@@ -839,7 +921,7 @@ class _ViewerShellState extends State<ViewerShell> with WidgetsBindingObserver {
           title: 'Summary',
           subtitle: _syncSubtitle(ctrl),
           trailing: trailingActions,
-          banner: offlineBanner,
+          banner: topBanner,
           onRefresh: ctrl.refresh,
           slivers: [
             padded(

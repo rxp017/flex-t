@@ -55,34 +55,91 @@ class _DbUsageStep {
   final double? ts;
 }
 
+class _RoamingState {
+  const _RoamingState({
+    this.account,
+    this.trajectoryIds = const {},
+    this.appLayoutIds = const {},
+  });
+
+  final AccountInfo? account;
+  final Set<String> trajectoryIds;
+  final Set<String> appLayoutIds;
+}
+
 class AntigravityPlugin implements SourcePlugin {
   AntigravityPlugin({
     String? appDir,
     String? ideDir,
     String? accountsFile,
+    String? appRoamingDir,
+    String? ideRoamingDir,
     this.includeIde = true,
   })  : appDir = appDir ?? defaultAppDir(),
         ideDir = ideDir ?? defaultIdeDir(),
-        accountsFile = accountsFile ?? defaultAccountsFile();
+        accountsFile = accountsFile ??
+            (appDir == null
+                ? defaultAccountsFile()
+                : p.join(appDir, '_google_accounts.json')),
+        appRoamingDir = appRoamingDir ??
+            (appDir == null
+                ? defaultAppRoamingDir()
+                : p.join(appDir, '_roaming_app')),
+        ideRoamingDir = ideRoamingDir ??
+            (ideDir == null
+                ? defaultIdeRoamingDir()
+                : p.join(ideDir, '_roaming_ide'));
 
   final String appDir;
   final String ideDir;
   final String accountsFile;
+  final String appRoamingDir;
+  final String ideRoamingDir;
   bool includeIde;
 
   Map<String, _SummaryMeta> _summaryCache = {};
   (int, int, int, int)? _summarySig;
+
+  final Map<String, (((int, int, int, int), (int, int)), _RoamingState)>
+      _roamingCache = {};
+  ((int, int), AccountInfo?)? _cliAccCache;
+
+  static final RegExp _emailRe = RegExp(
+    r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',
+  );
+  static final RegExp _strictEmailRe = RegExp(
+    r'^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$',
+  );
+  static final RegExp _uuidRe = RegExp(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+    caseSensitive: false,
+  );
+  static final RegExp _b64ChunkRe = RegExp(r'[A-Za-z0-9+/]{24,}={0,2}');
 
   static String _home() =>
       Platform.environment['USERPROFILE'] ??
       Platform.environment['HOME'] ??
       Directory.current.path;
 
+  static String _appData() {
+    if (Platform.isWindows) {
+      return Platform.environment['APPDATA'] ??
+          p.join(_home(), 'AppData', 'Roaming');
+    }
+    if (Platform.isMacOS) {
+      return p.join(_home(), 'Library', 'Application Support');
+    }
+    return Platform.environment['XDG_CONFIG_HOME'] ??
+        p.join(_home(), '.config');
+  }
+
   static String defaultAppDir() => p.join(_home(), '.gemini', 'antigravity');
   static String defaultIdeDir() =>
       p.join(_home(), '.gemini', 'antigravity-ide');
   static String defaultAccountsFile() =>
       p.join(_home(), '.gemini', 'google_accounts.json');
+  static String defaultAppRoamingDir() => p.join(_appData(), 'Antigravity');
+  static String defaultIdeRoamingDir() => p.join(_appData(), 'Antigravity IDE');
 
   @override
   String get id => 'antigravity';
@@ -109,25 +166,176 @@ class AntigravityPlugin implements SourcePlugin {
     return out;
   }
 
-  @override
-  Future<AccountInfo?> currentAccount() async {
+  AccountInfo? _makeAccount(String? rawEmail) {
+    if (rawEmail == null) return null;
+    final email = rawEmail.trim().toLowerCase();
+    if (!_strictEmailRe.hasMatch(email)) return null;
+    return AccountInfo(
+      source: id,
+      accountKey: 'antigravity:$email',
+      label: email,
+      email: email,
+    );
+  }
+
+  AccountInfo? _readCliAccountsFile() {
     final file = File(accountsFile);
-    if (!file.existsSync()) return null;
+    if (!file.existsSync()) {
+      _cliAccCache = null;
+      return null;
+    }
+    final sig = _fileSig(accountsFile);
+    final cached = _cliAccCache;
+    if (cached != null && cached.$1 == sig) return cached.$2;
+    AccountInfo? acc;
     try {
       final decoded = jsonDecode(file.readAsStringSync());
       if (decoded is Map) {
-        final active = (decoded['active'] ?? '').toString().trim();
-        if (active.isNotEmpty) {
-          return AccountInfo(
-            source: id,
-            accountKey: 'antigravity:$active',
-            label: active,
-            email: active,
-          );
-        }
+        acc = _makeAccount(decoded['active']?.toString());
       }
     } catch (_) {}
+    _cliAccCache = (sig, acc);
+    return acc;
+  }
+
+  static Uint8List? _tryDecodeBase64(String raw) {
+    final clean = raw.replaceAll(RegExp(r'\s+'), '');
+    if (clean.length < 4) return null;
+    final rem = clean.length % 4;
+    final padded = rem == 0 ? clean : clean + ('=' * (4 - rem));
+    try {
+      return base64.decode(padded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _extractEmailFromUserStatusBase64(String raw) {
+    final outer = _tryDecodeBase64(raw);
+    if (outer == null) return _emailRe.firstMatch(raw)?.group(0);
+    final outerStr = latin1.decode(outer, allowInvalid: true);
+    final direct = _emailRe.firstMatch(outerStr)?.group(0);
+    if (direct != null) return direct;
+    for (final m in _b64ChunkRe.allMatches(outerStr)) {
+      final inner = _tryDecodeBase64(m.group(0)!);
+      if (inner == null) continue;
+      final innerStr = latin1.decode(inner, allowInvalid: true);
+      final hit = _emailRe.firstMatch(innerStr)?.group(0);
+      if (hit != null) return hit;
+    }
     return null;
+  }
+
+  _RoamingState _readRoamingState(String roamingDir) {
+    final vscPath = p.join(roamingDir, 'User', 'globalStorage', 'state.vscdb');
+    final storagePath = p.join(roamingDir, 'app_storage.json');
+    final vscExists = File(vscPath).existsSync();
+    final storageExists = File(storagePath).existsSync();
+    if (!vscExists && !storageExists) return const _RoamingState();
+
+    final vscSig = vscExists ? _dbSig(vscPath) : (0, 0, 0, 0);
+    final storageSig = storageExists ? _fileSig(storagePath) : (0, 0);
+    final sig = (vscSig, storageSig);
+    final cached = _roamingCache[roamingDir];
+    if (cached != null && cached.$1 == sig) return cached.$2;
+
+    AccountInfo? account;
+    final trajectoryIds = <String>{};
+    final appLayoutIds = <String>{};
+
+    if (vscExists) {
+      try {
+        withReadOnlySqlite<void>(vscPath, (db) {
+          String? readKey(String key) {
+            final rows = db.select(
+              'SELECT value FROM ItemTable WHERE key = ? LIMIT 1',
+              [key],
+            );
+            if (rows.isEmpty) return null;
+            final val = rows.first['value'];
+            if (val is Uint8List) return utf8.decode(val, allowMalformed: true);
+            return val?.toString();
+          }
+
+          final userStatus = readKey('antigravityUnifiedStateSync.userStatus');
+          if (userStatus != null && userStatus.isNotEmpty) {
+            account = _makeAccount(_extractEmailFromUserStatusBase64(userStatus));
+          }
+          if (account == null) {
+            final extAuth = readKey('google.google-antigravity');
+            if (extAuth != null && extAuth.isNotEmpty) {
+              account = _makeAccount(_emailRe.firstMatch(extAuth)?.group(0));
+            }
+          }
+          final traj = readKey('antigravityUnifiedStateSync.trajectorySummaries');
+          if (traj != null && traj.isNotEmpty) {
+            final decoded = _tryDecodeBase64(traj);
+            final text = decoded != null
+                ? latin1.decode(decoded, allowInvalid: true)
+                : traj;
+            for (final m in _uuidRe.allMatches(text)) {
+              trajectoryIds.add(m.group(0)!.toLowerCase());
+            }
+          }
+        });
+      } catch (_) {}
+    }
+
+    if (storageExists) {
+      try {
+        final raw = jsonDecode(File(storagePath).readAsStringSync());
+        if (raw is Map) {
+          account ??=
+              _makeAccount(raw['agy.onboarding.lastLoginUsername']?.toString());
+          for (final entry in raw.entries) {
+            final k = entry.key.toString();
+            if (k.startsWith('antigravity-multi-conversation-layout-') ||
+                k.startsWith('queued-messages-card-expanded-')) {
+              for (final m in _uuidRe.allMatches(k)) {
+                appLayoutIds.add(m.group(0)!.toLowerCase());
+              }
+            } else if (k == 'aux-pane-session' || k == 'aux-pane-v2-session') {
+              final v = entry.value?.toString() ?? '';
+              for (final m in _uuidRe.allMatches(v)) {
+                appLayoutIds.add(m.group(0)!.toLowerCase());
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final result = _RoamingState(
+      account: account,
+      trajectoryIds: trajectoryIds,
+      appLayoutIds: appLayoutIds,
+    );
+    _roamingCache[roamingDir] = (sig, result);
+    return result;
+  }
+
+  @override
+  Future<Map<String, AccountInfo>> currentAccountsBySlot() async {
+    final appState = _readRoamingState(appRoamingDir);
+    final ideState = _readRoamingState(ideRoamingDir);
+    final slots = <String, AccountInfo>{};
+    if (appState.account != null) {
+      slots['app'] = appState.account!;
+    }
+    if (includeIde && ideState.account != null) {
+      slots['ide'] = ideState.account!;
+    }
+    if (slots.isEmpty) {
+      final cli = _readCliAccountsFile();
+      if (cli != null) slots['default'] = cli;
+    }
+    return slots;
+  }
+
+  @override
+  Future<AccountInfo?> currentAccount() async {
+    final slots = await currentAccountsBySlot();
+    return slots['app'] ?? slots['ide'] ?? slots['default'];
   }
 
   @override
@@ -136,10 +344,19 @@ class AntigravityPlugin implements SourcePlugin {
     final ideDbs = _listConvDbs(ideDir);
     final appBrain = _listTranscripts(appDir);
     final ideBrain = _listTranscripts(ideDir);
+    final ideDone = _listIdeDoneMarkers(ideDir);
+    final ideState = _readRoamingState(ideRoamingDir);
 
-    final appIds = {...appDbs.keys, ...appBrain.keys};
-    final ideIds = {...ideDbs.keys, ...ideBrain.keys};
-    final installed = appIds.isNotEmpty || ideIds.isNotEmpty;
+    final rawAppIds = {...appDbs.keys, ...appBrain.keys};
+    final ideIds = {
+      ...ideDbs.keys,
+      ...ideBrain.keys,
+      ...ideDone.where(rawAppIds.contains),
+      ...ideState.trajectoryIds.where(rawAppIds.contains),
+    };
+    final uniqueIds = {...rawAppIds, ...ideIds};
+    final overlapCount = rawAppIds.intersection(ideIds).length;
+    final installed = uniqueIds.isNotEmpty;
     final ideDetected = ideIds.isNotEmpty;
 
     final paths = <String>[
@@ -149,16 +366,18 @@ class AntigravityPlugin implements SourcePlugin {
 
     final summary = !installed
         ? 'Not found'
-        : ideDetected
-            ? '${appIds.length} chats · IDE detected (${ideIds.length})'
-            : '${appIds.length} chats';
+        : ideDetected && overlapCount > 0
+            ? '${uniqueIds.length} unique chats · IDE (${ideIds.length}, $overlapCount deduplicated)'
+            : ideDetected
+                ? '${uniqueIds.length} unique chats · IDE (${ideIds.length})'
+                : '${uniqueIds.length} chats';
 
     return Detection(
       sourceId: id,
       displayName: displayName,
       colorHex: colorHex,
       installed: installed,
-      itemCount: appIds.length,
+      itemCount: uniqueIds.length,
       summary: summary,
       paths: paths,
       hasIdeVariant: true,
@@ -175,17 +394,35 @@ class AntigravityPlugin implements SourcePlugin {
   }) async {
     var changed = false;
 
-    final activeAcc = await currentAccount();
-    final defaultAccKey = activeAcc?.accountKey ?? 'antigravity:local';
-    final defaultAccLabel = activeAcc?.label ?? 'Local Antigravity';
-    final defaultAccEmail = activeAcc?.email ?? '';
+    final appState = _readRoamingState(appRoamingDir);
+    final ideState = _readRoamingState(ideRoamingDir);
+    final cliAcc = (appState.account == null && ideState.account == null)
+        ? _readCliAccountsFile()
+        : null;
 
-    if (activeAcc != null) {
+    const localFallback = AccountInfo(
+      source: 'antigravity',
+      accountKey: 'antigravity:local',
+      label: 'Local Antigravity',
+      email: '',
+    );
+    final appAcc = appState.account ?? cliAcc ?? ideState.account ?? localFallback;
+    final ideAcc = ideState.account ?? appAcc;
+
+    if (appState.account != null || cliAcc != null) {
       writer.ensureAccount(
         source: id,
-        accountKey: defaultAccKey,
-        label: defaultAccLabel,
-        email: defaultAccEmail,
+        accountKey: appAcc.accountKey,
+        label: appAcc.label,
+        email: appAcc.email,
+      );
+    }
+    if (includeIde && ideState.account != null) {
+      writer.ensureAccount(
+        source: id,
+        accountKey: ideAcc.accountKey,
+        label: ideAcc.label,
+        email: ideAcc.email,
       );
     }
 
@@ -194,17 +431,23 @@ class AntigravityPlugin implements SourcePlugin {
     final sumChanged = _refreshSummaries(sumPath);
     if (sumChanged) changed = true;
 
-    // 2. Discover conversations across app root (originMask=1) and optional IDE root (originMask=2)
+    // 2. Always discover both App and IDE metadata so .ide_migration copies in appDir
+    //    are accurately classified as IDE origin (originMask=2) even when includeIde is false.
     final appDbs = _listConvDbs(appDir);
     final appTrs = _listTranscripts(appDir);
-    final ideDbs = includeIde ? _listConvDbs(ideDir) : <String, File>{};
-    final ideTrs = includeIde ? _listTranscripts(ideDir) : <String, File>{};
+    final rawIdeDbs = _listConvDbs(ideDir);
+    final rawIdeTrs = _listTranscripts(ideDir);
+    final ideDone = _listIdeDoneMarkers(ideDir);
+    final ideTrajectories = ideState.trajectoryIds;
+    final appLayouts = appState.appLayoutIds;
+
+    final needsV2Migration = writer.getMeta('antigravity_attribution_v2') != '1';
 
     final allCids = <String>{
       ...appDbs.keys,
       ...appTrs.keys,
-      ...ideDbs.keys,
-      ...ideTrs.keys,
+      ...rawIdeDbs.keys,
+      ...rawIdeTrs.keys,
     }.toList()
       ..sort();
 
@@ -212,34 +455,145 @@ class AntigravityPlugin implements SourcePlugin {
     var done = 0;
 
     for (final cid in allCids) {
-      final hasApp = appDbs.containsKey(cid) || appTrs.containsKey(cid);
-      final hasIde = ideDbs.containsKey(cid) || ideTrs.containsKey(cid);
-      var originMask = 0;
-      if (hasApp) originMask |= 1;
-      if (hasIde) originMask |= 2;
+      final cidLower = cid.toLowerCase();
+      final appDb = appDbs[cid];
+      final appTr = appTrs[cid];
+      final ideDb = rawIdeDbs[cid];
+      final ideTr = rawIdeTrs[cid];
+
+      final inIdeFiles =
+          ideDb != null || ideTr != null || ideDone.contains(cid);
+      final inIdeSyncOnly = !inIdeFiles &&
+          ideTrajectories.contains(cidLower) &&
+          !appLayouts.contains(cidLower);
+      final isIdeKnown = inIdeFiles || inIdeSyncOnly;
+      final inAppFiles = appDb != null || appTr != null;
+
+      var isPureOrMigratedIde = false;
+      if (isIdeKnown) {
+        if (!inAppFiles || inIdeSyncOnly) {
+          isPureOrMigratedIde = true;
+        } else if (appTr != null) {
+          // App created its own brain transcript -> genuine cross-surface conversation
+          isPureOrMigratedIde = false;
+        } else if (appDb != null && ideDb != null) {
+          final appSize = _fileSig(appDb.path).$2;
+          final ideSize = _fileSig(ideDb.path).$2;
+          if (ideDone.contains(cid) && appSize == ideSize) {
+            isPureOrMigratedIde = true;
+          } else {
+            final appCount = _quickStepCount(appDb.path);
+            final ideCount = _quickStepCount(ideDb.path);
+            isPureOrMigratedIde = appCount <= ideCount;
+          }
+        } else {
+          isPureOrMigratedIde = appDb == null;
+        }
+      }
+
+      final int originMask;
+      if (!isIdeKnown) {
+        originMask = 1;
+      } else if (isPureOrMigratedIde) {
+        originMask = 2;
+      } else {
+        originMask = 3;
+      }
 
       final existingConv = writer.getConv(id, cid);
-      final accKey = (existingConv != null && existingConv.accountKey.isNotEmpty)
-          ? existingConv.accountKey
-          : defaultAccKey;
+      final preferredAcc = originMask == 2 ? ideAcc : appAcc;
+      final preserveExisting = !needsV2Migration &&
+          existingConv != null &&
+          existingConv.accountKey.isNotEmpty &&
+          existingConv.accountKey != localFallback.accountKey;
+
+      final convAcc = preserveExisting
+          ? AccountInfo(
+              source: id,
+              accountKey: existingConv.accountKey,
+              label: existingConv.accountKey == appAcc.accountKey
+                  ? appAcc.label
+                  : existingConv.accountKey == ideAcc.accountKey
+                      ? ideAcc.label
+                      : existingConv.accountKey,
+              email: existingConv.accountKey == appAcc.accountKey
+                  ? appAcc.email
+                  : existingConv.accountKey == ideAcc.accountKey
+                      ? ideAcc.email
+                      : '',
+            )
+          : preferredAcc;
+
+      // When includeIde is false, skip scanning pure/migrated IDE chats,
+      // but still repair stale v0.1.0 origin_mask/account_key so _SqlFilter hides them immediately.
+      if (!includeIde && originMask == 2) {
+        if (needsV2Migration && existingConv != null) {
+          writer.runInTransaction(() {
+            writer.ensureAccount(
+              source: id,
+              accountKey: ideAcc.accountKey,
+              label: ideAcc.label,
+              email: ideAcc.email,
+            );
+            writer.reassignConvAccountAndOrigin(
+              source: id,
+              conv: cid,
+              accountKey: ideAcc.accountKey,
+              originMask: 2,
+            );
+          });
+          changed = true;
+        }
+        done++;
+        continue;
+      }
+
+      final stepAppAcc = originMask == 2
+          ? convAcc
+          : (preserveExisting ? convAcc : appAcc);
+      final stepIdeAcc = originMask == 2
+          ? convAcc
+          : (needsV2Migration || existingConv == null ? ideAcc : convAcc);
 
       final convChanged = _scanConversation(
         writer: writer,
         cid: cid,
         originMask: originMask,
-        accountKey: accKey,
-        accountLabel: accKey == defaultAccKey ? defaultAccLabel : accKey,
-        accountEmail: accKey == defaultAccKey ? defaultAccEmail : '',
-        appDb: appDbs[cid],
-        appTr: appTrs[cid],
-        ideDb: ideDbs[cid],
-        ideTr: ideTrs[cid],
+        convAccount: convAcc,
+        appStepAccount: stepAppAcc,
+        ideStepAccount: stepIdeAcc,
+        appDb: appDb,
+        appTr: appTr,
+        ideDb: ideDb,
+        ideTr: ideTr,
         summary: _summaryCache[cid],
         summaryChanged: sumChanged,
         existingConv: existingConv,
+        forceCrossSurfaceReparse: needsV2Migration && originMask == 3,
         sessionGapSec: sessionGapSec,
       );
-      if (convChanged) changed = true;
+      if (convChanged) {
+        changed = true;
+      } else if (needsV2Migration &&
+          existingConv != null &&
+          (existingConv.accountKey != convAcc.accountKey ||
+              existingConv.originMask != originMask)) {
+        writer.runInTransaction(() {
+          writer.ensureAccount(
+            source: id,
+            accountKey: convAcc.accountKey,
+            label: convAcc.label,
+            email: convAcc.email,
+          );
+          writer.reassignConvAccountAndOrigin(
+            source: id,
+            conv: cid,
+            accountKey: convAcc.accountKey,
+            originMask: originMask,
+          );
+        });
+        changed = true;
+      }
 
       done++;
       if (onProgress != null && (done % 5 == 0 || done == totalWork)) {
@@ -248,10 +602,25 @@ class AntigravityPlugin implements SourcePlugin {
             sourceId: id,
             done: done,
             total: totalWork,
-            detail: _summaryCache[cid]?.title ?? cid.substring(0, cid.length.clamp(0, 8)),
+            detail: _summaryCache[cid]?.title ??
+                cid.substring(0, cid.length.clamp(0, 8)),
           ),
         );
       }
+    }
+
+    if (needsV2Migration) {
+      writer.runInTransaction(() {
+        writer.pruneEmptyAccounts(
+          id,
+          keepAccountKeys: {
+            if (appState.account != null) appState.account!.accountKey,
+            if (ideState.account != null) ideState.account!.accountKey,
+          },
+        );
+        writer.setMeta('antigravity_attribution_v2', '1');
+      });
+      changed = true;
     }
 
     return changed;
@@ -261,9 +630,9 @@ class AntigravityPlugin implements SourcePlugin {
     required IndexWriter writer,
     required String cid,
     required int originMask,
-    required String accountKey,
-    required String accountLabel,
-    required String accountEmail,
+    required AccountInfo convAccount,
+    required AccountInfo appStepAccount,
+    required AccountInfo ideStepAccount,
     required File? appDb,
     required File? appTr,
     required File? ideDb,
@@ -271,6 +640,7 @@ class AntigravityPlugin implements SourcePlugin {
     required _SummaryMeta? summary,
     required bool summaryChanged,
     required ConvRecord? existingConv,
+    required bool forceCrossSurfaceReparse,
     required double sessionGapSec,
   }) {
     // Check signatures for all files belonging to this conversation
@@ -284,12 +654,14 @@ class AntigravityPlugin implements SourcePlugin {
     final ideDbRec = ideDb != null ? writer.getFile(ideDb.path) : null;
     final ideTrRec = ideTr != null ? writer.getFile(ideTr.path) : null;
 
-    final appDbDirty = appDb != null && !_matchesDbSig(appDbRec, appDbSig!);
+    final appDbDirty =
+        appDb != null && (forceCrossSurfaceReparse || !_matchesDbSig(appDbRec, appDbSig!));
     final appTrDirty = appTr != null && !_matchesFileSig(appTrRec, appTrSig!);
-    final ideDbDirty = ideDb != null && !_matchesDbSig(ideDbRec, ideDbSig!);
+    final ideDbDirty =
+        ideDb != null && (forceCrossSurfaceReparse || !_matchesDbSig(ideDbRec, ideDbSig!));
     final ideTrDirty = ideTr != null && !_matchesFileSig(ideTrRec, ideTrSig!);
     final maskNeedsUpdate =
-        existingConv != null && (existingConv.originMask | originMask) != existingConv.originMask;
+        existingConv != null && existingConv.originMask != originMask;
 
     if (!appDbDirty &&
         !appTrDirty &&
@@ -300,54 +672,77 @@ class AntigravityPlugin implements SourcePlugin {
       return false;
     }
 
-    // Load prior transcript state (models, tools, skills, first_user_text, steps_ts)
-    final activeTr = appTr ?? ideTr;
-    final activeTrRec = appTr != null ? appTrRec : ideTrRec;
-    var trState = _decodeTrState(activeTrRec?.stateJson);
-    var trOffset = activeTrRec?.offset ?? 0;
+    // Track App and IDE transcripts independently so neither corrupts the other's offset
+    var appTrState = _decodeTrState(appTrRec?.stateJson);
+    var appTrOffset = appTrRec?.offset ?? 0;
+    var ideTrState = _decodeTrState(ideTrRec?.stateJson);
+    var ideTrOffset = ideTrRec?.offset ?? 0;
 
-    // Incrementally parse transcript if dirty
     final newTrEvents = <TokenEvent>[];
     final newTrModelUpdates = <(String, String, String?)>[];
-    if (activeTr != null && (appTrDirty || ideTrDirty)) {
+
+    if (ideTr != null && ideTrDirty) {
       final res = _parseTranscriptIncremental(
-        file: activeTr,
+        file: ideTr,
         cid: cid,
-        accountKey: accountKey,
-        prevOffset: trOffset,
-        state: trState,
+        accountKey: ideStepAccount.accountKey,
+        prevOffset: ideTrOffset,
+        state: ideTrState,
       );
-      trOffset = res.newOffset;
-      trState = res.state;
+      ideTrOffset = res.newOffset;
+      ideTrState = res.state;
       newTrEvents.addAll(res.events);
       newTrModelUpdates.addAll(res.modelUpdates);
     }
 
-    // Parse DB(s) if dirty
-    _ParsedDb? parsedAppDb;
-    if (appDb != null && appDbDirty) {
-      try {
-        parsedAppDb = _readConvDb(appDb.path);
-      } catch (_) {
-        // Keep previous cached data on transient SQLite lock error
-        return false;
-      }
+    if (appTr != null && appTrDirty) {
+      final res = _parseTranscriptIncremental(
+        file: appTr,
+        cid: cid,
+        accountKey: appStepAccount.accountKey,
+        prevOffset: appTrOffset,
+        state: appTrState,
+      );
+      appTrOffset = res.newOffset;
+      appTrState = res.state;
+      newTrEvents.addAll(res.events);
+      newTrModelUpdates.addAll(res.modelUpdates);
     }
 
+    // Parse DB(s) if dirty.
+    // For originMask == 2 with both ideDb and .ide_migration copy appDb, parse ideDb once
+    // so identical mirrored DBs are never double-read or double-counted.
+    final isMirroredIdeCopy = originMask == 2 && ideDb != null && appDb != null;
+
     _ParsedDb? parsedIdeDb;
-    if (ideDb != null && ideDbDirty) {
+    if (ideDb != null && (ideDbDirty || (isMirroredIdeCopy && appDbDirty))) {
       try {
         parsedIdeDb = _readConvDb(ideDb.path);
       } catch (_) {
-        if (parsedAppDb == null) return false;
+        if (appDb == null || isMirroredIdeCopy) return false;
+      }
+    }
+
+    _ParsedDb? parsedAppDb;
+    if (!isMirroredIdeCopy && appDb != null && appDbDirty) {
+      try {
+        parsedAppDb = _readConvDb(appDb.path);
+      } catch (_) {
+        if (parsedIdeDb == null) return false;
       }
     }
 
     // Reconstruct DB step timestamps + events
     final dbEventsToReplace = <TokenEvent>[];
     final dbEventsToIgnore = <TokenEvent>[];
-    final trModels = trState.trModels;
-    final mergedStepsTs = <int, double>{...trState.stepsTs};
+    final trModels = <String, String>{
+      ...ideTrState.trModels,
+      ...appTrState.trModels,
+    };
+    final mergedStepsTs = <int, double>{
+      ...ideTrState.stepsTs,
+      ...appTrState.stepsTs,
+    };
 
     // Preserve DB timestamps from cached DB state if DB wasn't re-parsed
     if (parsedAppDb == null && appDbRec != null) {
@@ -357,13 +752,17 @@ class AntigravityPlugin implements SourcePlugin {
       mergedStepsTs.addAll(_decodeDbTsState(ideDbRec.stateJson));
     }
 
-    void collectDbEvents(_ParsedDb parsed, {required bool ignoreIfExists}) {
+    void collectDbEvents(
+      _ParsedDb parsed, {
+      required String accountKey,
+      required bool ignoreIfExists,
+    }) {
       mergedStepsTs.addAll(parsed.stepsTs);
       final target = ignoreIfExists ? dbEventsToIgnore : dbEventsToReplace;
       for (final entry in parsed.usage.entries) {
         final stepIdx = entry.key;
         final u = entry.value;
-        final ts = u.ts ?? trState.stepsTs[stepIdx] ?? 0.0;
+        final ts = u.ts ?? mergedStepsTs[stepIdx] ?? 0.0;
         final rawGen = parsed.genLookup[(u.input, u.output, u.cacheRead)];
         final trModel = trModels[stepIdx.toString()];
 
@@ -405,18 +804,54 @@ class AntigravityPlugin implements SourcePlugin {
       }
     }
 
-    if (parsedAppDb != null) {
-      collectDbEvents(parsedAppDb, ignoreIfExists: false);
-    }
-    if (parsedIdeDb != null) {
-      // If conversation also exists in app root, IDE never overwrites app steps
-      collectDbEvents(parsedIdeDb, ignoreIfExists: appDb != null);
+    if (originMask == 2) {
+      final dbData = parsedIdeDb ?? parsedAppDb;
+      if (dbData != null) {
+        collectDbEvents(
+          dbData,
+          accountKey: ideStepAccount.accountKey,
+          ignoreIfExists: false,
+        );
+      }
+    } else if (originMask == 3 && ideDb != null) {
+      // Cross-surface chat: IDE steps carry ideStepAccount (authoritative for shared steps);
+      // App-only steps carry appStepAccount via INSERT OR IGNORE so repeating steps count ONCE.
+      if (parsedIdeDb != null) {
+        collectDbEvents(
+          parsedIdeDb,
+          accountKey: ideStepAccount.accountKey,
+          ignoreIfExists: false,
+        );
+      }
+      if (parsedAppDb != null) {
+        collectDbEvents(
+          parsedAppDb,
+          accountKey: appStepAccount.accountKey,
+          ignoreIfExists: true,
+        );
+      }
+    } else {
+      if (parsedAppDb != null) {
+        collectDbEvents(
+          parsedAppDb,
+          accountKey: appStepAccount.accountKey,
+          ignoreIfExists: false,
+        );
+      }
+      if (parsedIdeDb != null) {
+        collectDbEvents(
+          parsedIdeDb,
+          accountKey: ideStepAccount.accountKey,
+          ignoreIfExists: appDb != null,
+        );
+      }
     }
 
     // Resolve fallback ts for any event with ts == 0
     final allTs = mergedStepsTs.values.where((t) => t > 0).toList()..sort();
     final fallbackTs = allTs.isNotEmpty ? allTs.last : 0.0;
-    final firstTs = allTs.isNotEmpty ? allTs.first : (existingConv?.firstTs ?? 0.0);
+    final firstTs =
+        allTs.isNotEmpty ? allTs.first : (existingConv?.firstTs ?? 0.0);
     final lastTs = allTs.isNotEmpty ? allTs.last : (existingConv?.lastTs ?? 0.0);
 
     List<TokenEvent> fixMissingTs(List<TokenEvent> list) {
@@ -447,6 +882,28 @@ class AntigravityPlugin implements SourcePlugin {
     final finalDbIgnore = fixMissingTs(dbEventsToIgnore);
     final finalTrEvents = fixMissingTs(newTrEvents);
 
+    final firstUserText = appTrState.firstUserText.isNotEmpty
+        ? appTrState.firstUserText
+        : ideTrState.firstUserText;
+
+    // Merge tool/skill counts without double-counting overlapping transcripts
+    final overlappingTr = appTrState.stepsTs.keys.any(ideTrState.stepsTs.containsKey);
+    final mergedTools = <String, int>{};
+    final mergedSkills = <String, int>{};
+    if (overlappingTr && appTrState.tools.isNotEmpty) {
+      mergedTools.addAll(appTrState.tools);
+      mergedSkills.addAll(appTrState.skills);
+    } else {
+      mergedTools.addAll(ideTrState.tools);
+      appTrState.tools.forEach((k, v) {
+        mergedTools[k] = (mergedTools[k] ?? 0) + v;
+      });
+      mergedSkills.addAll(ideTrState.skills);
+      appTrState.skills.forEach((k, v) {
+        mergedSkills[k] = (mergedSkills[k] ?? 0) + v;
+      });
+    }
+
     // Title fallback chain:
     // summary.title (already title -> preview -> raw_summary field 1)
     // -> "<agent_name> subagent"
@@ -461,8 +918,8 @@ class AntigravityPlugin implements SourcePlugin {
       title = sumTitle;
     } else if (agentName.isNotEmpty) {
       title = '$agentName subagent';
-    } else if (trState.firstUserText.isNotEmpty) {
-      title = trState.firstUserText;
+    } else if (firstUserText.isNotEmpty) {
+      title = firstUserText;
     } else if (firstTs > 0) {
       final dt = DateTime.fromMillisecondsSinceEpoch((firstTs * 1000).round());
       title = 'Chat on ${_monthShort(dt.month)} ${dt.day}';
@@ -475,11 +932,29 @@ class AntigravityPlugin implements SourcePlugin {
     writer.runInTransaction(() {
       writer.ensureAccount(
         source: id,
-        accountKey: accountKey,
-        label: accountLabel,
-        email: accountEmail,
+        accountKey: convAccount.accountKey,
+        label: convAccount.label,
+        email: convAccount.email,
         activeTs: lastTs > 0 ? lastTs : null,
       );
+      if (ideStepAccount.accountKey != convAccount.accountKey) {
+        writer.ensureAccount(
+          source: id,
+          accountKey: ideStepAccount.accountKey,
+          label: ideStepAccount.label,
+          email: ideStepAccount.email,
+          activeTs: lastTs > 0 ? lastTs : null,
+        );
+      }
+      if (appStepAccount.accountKey != convAccount.accountKey) {
+        writer.ensureAccount(
+          source: id,
+          accountKey: appStepAccount.accountKey,
+          label: appStepAccount.label,
+          email: appStepAccount.email,
+          activeTs: lastTs > 0 ? lastTs : null,
+        );
+      }
 
       // DB steps first (authoritative), then transcript-only steps via INSERT OR IGNORE
       writer.upsertEventsBatch(finalDbReplace, ignoreIfExists: false);
@@ -498,42 +973,43 @@ class AntigravityPlugin implements SourcePlugin {
           workspace: workspace,
           parentId: parentId,
           agentName: agentName,
-          accountKey: accountKey,
+          accountKey: convAccount.accountKey,
           originMask: originMask,
           firstTs: firstTs,
           lastTs: lastTs,
         ),
-        mergeOriginMask: true,
+        mergeOriginMask: false,
       );
 
       if (allTs.isNotEmpty) {
         writer.replaceConvSessions(id, cid, sessions);
       }
 
-      if (trState.tools.isNotEmpty || trState.skills.isNotEmpty) {
-        writer.replaceToolCounts(id, cid, trState.tools, trState.skills);
+      if (mergedTools.isNotEmpty || mergedSkills.isNotEmpty) {
+        writer.replaceToolCounts(id, cid, mergedTools, mergedSkills);
       }
 
-      if (appDb != null && appDbDirty && parsedAppDb != null) {
+      if (appDb != null && appDbDirty) {
+        final tsForRec = parsedAppDb?.stepsTs ?? parsedIdeDb?.stepsTs ?? const <int, double>{};
         writer.upsertFile(
           FileRecord(
             path: appDb.path,
             source: id,
-            mtime: appDbSig.$1,
+            mtime: appDbSig!.$1,
             size: appDbSig.$2,
             walMtime: appDbSig.$3,
             walSize: appDbSig.$4,
             offset: 0,
-            stateJson: _encodeDbTsState(parsedAppDb.stepsTs),
+            stateJson: _encodeDbTsState(tsForRec),
           ),
         );
       }
-      if (ideDb != null && ideDbDirty && parsedIdeDb != null) {
+      if (ideDb != null && (ideDbDirty || (isMirroredIdeCopy && appDbDirty)) && parsedIdeDb != null) {
         writer.upsertFile(
           FileRecord(
             path: ideDb.path,
             source: id,
-            mtime: ideDbSig.$1,
+            mtime: ideDbSig!.$1,
             size: ideDbSig.$2,
             walMtime: ideDbSig.$3,
             walSize: ideDbSig.$4,
@@ -542,22 +1018,44 @@ class AntigravityPlugin implements SourcePlugin {
           ),
         );
       }
-      if (activeTr != null && (appTrDirty || ideTrDirty)) {
-        final sig = appTr != null ? appTrSig! : ideTrSig!;
+      if (appTr != null && appTrDirty) {
         writer.upsertFile(
           FileRecord(
-            path: activeTr.path,
+            path: appTr.path,
             source: id,
-            mtime: sig.$1,
-            size: sig.$2,
-            offset: trOffset,
-            stateJson: trState.encode(),
+            mtime: appTrSig.$1,
+            size: appTrSig.$2,
+            offset: appTrOffset,
+            stateJson: appTrState.encode(),
+          ),
+        );
+      }
+      if (ideTr != null && ideTrDirty) {
+        writer.upsertFile(
+          FileRecord(
+            path: ideTr.path,
+            source: id,
+            mtime: ideTrSig.$1,
+            size: ideTrSig.$2,
+            offset: ideTrOffset,
+            stateJson: ideTrState.encode(),
           ),
         );
       }
     });
 
     return true;
+  }
+
+  static int _quickStepCount(String dbPath) {
+    try {
+      return withReadOnlySqlite<int>(dbPath, (db) {
+        final rows = db.select('SELECT COUNT(*) AS c FROM steps');
+        return rows.isEmpty ? 0 : ((rows.first['c'] as num?)?.toInt() ?? 0);
+      });
+    } catch (_) {
+      return 0;
+    }
   }
 
   bool _refreshSummaries(String sumPath) {
@@ -832,6 +1330,22 @@ class AntigravityPlugin implements SourcePlugin {
       for (final entity in d.listSync(followLinks: false)) {
         if (entity is File && entity.path.endsWith('.db')) {
           out[p.basenameWithoutExtension(entity.path)] = entity;
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  static Set<String> _listIdeDoneMarkers(String ideRoot) {
+    final out = <String>{};
+    final d = Directory(p.join(ideRoot, 'conversations'));
+    if (!d.existsSync()) return out;
+    try {
+      for (final entity in d.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (name.startsWith('.') && name.endsWith('.done') && name.length > 6) {
+          out.add(name.substring(1, name.length - 5));
         }
       }
     } catch (_) {}

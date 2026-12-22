@@ -119,7 +119,8 @@
 - **Engineered for 120 FPS** — Isolated GPU-cached card layers, zero-rebuild scroll paths, adaptive frame-time monitoring (`Auto / Full / Reduced` effects in Settings), and native highest-refresh-rate promotion on 90 Hz / 120 Hz Android displays.
 - **Live rolling counter & pace** — Rolling odometer hero with 3-ring Activity Cluster (Daily Goal, Streak, Cache Hit), live 5-minute token pace, 60-minute sparkline, and system tray watcher.
 - **Years of history in seconds** — Pure-Dart incremental SQLite WAL indexer reads Antigravity, Codex (`.jsonl` and archived `.jsonl.zst`), and Claude Code logs strictly read-only.
-- **Multi-account swap awareness** — Counts every local account on your laptop, supports inline account renaming, and prompts **"Add to my total?"** whenever you switch into a new or skipped account.
+- **Multi-account swap awareness** — Detects Antigravity App and Antigravity IDE accounts separately (alongside Codex and Claude Code), deduplicates repeating chats automatically, supports inline account renaming, and prompts **"Add to my total?"** whenever you switch into a new or skipped account.
+- **Automatic in-app updates** — Checks GitHub Releases automatically on Windows (supporting both portable ZIP and Setup EXE self-updates) and Android (in-app APK download & install prompt), with a manual check button in Settings.
 - **Privacy-first sharing** — One-click **Private Mode** blurs chat titles, workspaces, and emails across the UI; exported Glass (`1200×675`) and Story (`1080×1920`) PNGs never contain sensitive text.
 - **Pocket companion sync** — Your laptop is your database; your Android phone pulls compressed, **AES-256-GCM** encrypted snapshots over same Wi-Fi first, falling back seamlessly to an end-to-end encrypted blind Cloudflare Workers relay.
 
@@ -131,7 +132,7 @@ Flex T. never writes to or locks any AI tool's directory. External databases are
 
 | Source | Paths Scanned | Notes |
 | --- | --- | --- |
-| **Antigravity** | `~/.gemini/antigravity` (+ optional `~/.gemini/antigravity-ide` toggle) | Reads transcripts and conversation state; deduplicates chats shared between Antigravity App and IDE automatically. |
+| **Antigravity** | `~/.gemini/antigravity` (+ optional `~/.gemini/antigravity-ide` toggle) | Reads transcripts and conversation state; detects Antigravity App & IDE accounts separately and deduplicates repeating chats automatically. |
 | **Codex** | `~/.codex` | Incrementally indexes live `.jsonl` and archived `.jsonl.zst` sessions across all local accounts, plus 5h / 7d usage limits. |
 | **Claude Code** | `~/.claude/projects` | Incrementally indexes per-project session logs with cache read/write breakdown. |
 

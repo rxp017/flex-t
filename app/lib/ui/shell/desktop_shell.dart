@@ -12,6 +12,7 @@ import '../screens/plugins_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/share_modal.dart';
 import '../widgets/account_prompt_dialog.dart';
+import '../widgets/update_modal.dart';
 
 /// macOS-inspired Windows desktop shell:
 /// - Full-height translucent `LiquidSidebar` (236px) with traffic lights & spring pill
@@ -37,7 +38,7 @@ class DesktopShell extends StatelessWidget {
     final palette = LiquidPalette.of(context);
 
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([controller, controller.updateService]),
       builder: (context, _) {
         if (!controller.initialized) {
           return Scaffold(
@@ -64,6 +65,19 @@ class DesktopShell extends StatelessWidget {
             ? controller.pendingPrompts.first
             : null;
         final badgeToast = controller.newlyUnlockedBadge;
+        final updater = controller.updateService;
+        final availUpdate = updater.availableUpdate;
+
+        void openUpdateModal() {
+          showLiquidDialog<void>(
+            context: context,
+            maxWidth: 460,
+            builder: (_) => UpdateModal(
+              updater: updater,
+              onBeforeExit: controller.prepareForUpdateExit,
+            ),
+          );
+        }
 
         final (title, subtitle) = switch (controller.selectedTab) {
           NavTab.dashboard => ('Overview', null),
@@ -121,6 +135,15 @@ class DesktopShell extends StatelessWidget {
                                       ),
                                   ],
                                 ),
+                              ),
+                            if (availUpdate != null)
+                              LiquidButton(
+                                label: 'Update v${availUpdate.version}',
+                                icon: CupertinoIcons.arrow_down_circle_fill,
+                                compact: true,
+                                variant: LiquidButtonVariant.filled,
+                                color: palette.teal,
+                                onPressed: openUpdateModal,
                               ),
                             LiquidIconButton(
                               icon: controller.privateMode
@@ -231,6 +254,18 @@ class DesktopShell extends StatelessWidget {
                         ],
                       ),
                     ),
+                  ),
+                ),
+
+              // Floating Liquid Glass update-available toast banner
+              if (badgeToast == null && updater.showBanner)
+                Positioned(
+                  top: 64,
+                  right: 24,
+                  child: UpdateAvailableBanner(
+                    updater: updater,
+                    compact: true,
+                    onOpenModal: openUpdateModal,
                   ),
                 ),
 

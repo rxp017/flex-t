@@ -39,33 +39,39 @@ class AccountRegistry {
     final prompts = <AccountPrompt>[];
     final promptedKeys = <(String, String)>{};
 
-    // 1. Check for active account swaps on each plugin
+    // 1. Check for active account swaps on each plugin (supporting multi-slot tools like App + IDE)
     final swappedTo = <(String, String)>{};
     for (final plugin in plugins) {
-      AccountInfo? active;
+      Map<String, AccountInfo> slots;
       try {
-        active = await plugin.currentAccount();
+        slots = await plugin.currentAccountsBySlot();
       } catch (_) {
-        active = null;
+        slots = const {};
       }
-      if (active == null || active.accountKey.isEmpty) continue;
+      for (final entry in slots.entries) {
+        final slot = entry.key;
+        final active = entry.value;
+        if (active.accountKey.isEmpty) continue;
 
-      final metaKey = 'active_account:${plugin.id}';
-      final prevKey = indexDb.getMeta(metaKey);
-      final isSwap = prevKey != null && prevKey != active.accountKey;
+        final metaKey = slot == 'default'
+            ? 'active_account:${plugin.id}'
+            : 'active_account:${plugin.id}:$slot';
+        final prevKey = indexDb.getMeta(metaKey);
+        final isSwap = prevKey != null && prevKey != active.accountKey;
 
-      indexDb.ensureAccount(
-        source: plugin.id,
-        accountKey: active.accountKey,
-        label: active.label,
-        email: active.email,
-        defaultStatus:
-            initialDone ? AccountStatus.pending : AccountStatus.included,
-      );
-      indexDb.setMeta(metaKey, active.accountKey);
+        indexDb.ensureAccount(
+          source: plugin.id,
+          accountKey: active.accountKey,
+          label: active.label,
+          email: active.email,
+          defaultStatus:
+              initialDone ? AccountStatus.pending : AccountStatus.included,
+        );
+        indexDb.setMeta(metaKey, active.accountKey);
 
-      if (initialDone && isSwap) {
-        swappedTo.add((plugin.id, active.accountKey));
+        if (initialDone && isSwap) {
+          swappedTo.add((plugin.id, active.accountKey));
+        }
       }
     }
 

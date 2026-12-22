@@ -76,6 +76,13 @@ class ClaudeCodePlugin implements SourcePlugin {
   }
 
   @override
+  Future<Map<String, AccountInfo>> currentAccountsBySlot() async {
+    final acc = await currentAccount();
+    if (acc == null || acc.accountKey.isEmpty) return const {};
+    return {'default': acc};
+  }
+
+  @override
   Future<Detection> detect() async {
     final files = _listJsonlFiles();
     final installed = files.isNotEmpty;
