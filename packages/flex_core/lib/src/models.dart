@@ -293,6 +293,27 @@ class PricingRule {
       cacheWrite: 0.0,
       output: 10.0,
     ),
+    PricingRule(
+      match: 'o3',
+      input: 2.0,
+      cacheRead: 0.5,
+      cacheWrite: 0.0,
+      output: 8.0,
+    ),
+    PricingRule(
+      match: 'o4',
+      input: 1.1,
+      cacheRead: 0.275,
+      cacheWrite: 0.0,
+      output: 4.4,
+    ),
+    PricingRule(
+      match: 'o1',
+      input: 15.0,
+      cacheRead: 7.5,
+      cacheWrite: 0.0,
+      output: 60.0,
+    ),
   ];
 
   static const PricingRule fallback = PricingRule(
@@ -356,7 +377,14 @@ class FlexSettings {
   const FlexSettings({
     this.profile = const ProfileConfig(name: 'User', handle: 'user'),
     this.includeAntigravityIde = true,
-    this.enabledSources = const {'antigravity', 'codex', 'claude_code'},
+    this.enabledSources = const {
+      'antigravity',
+      'codex',
+      'claude_code',
+      'chatgpt_web',
+      'claude_web',
+      'gemini_web',
+    },
     this.sessionGapMinutes = 15,
     this.pricingRules = PricingRule.defaults,
     this.defaultPricing = PricingRule.fallback,
@@ -457,12 +485,28 @@ class ModelNameParser {
       effort = effortMap[parts.removeLast().toLowerCase()];
     }
 
-    // Special readable formatting for GPT models (gpt-6.1-sol -> GPT-6.1 Sol)
+    // Special readable formatting for OpenAI o-series reasoning models (o1, o3, o4-mini)
+    if (parts.isNotEmpty &&
+        RegExp(r'^o\d+$', caseSensitive: false).hasMatch(parts.first)) {
+      final base = parts.first.toLowerCase();
+      final tail = parts.sublist(1).map(_titleWord).join(' ');
+      final family = tail.isEmpty ? 'OpenAI $base' : 'OpenAI $base $tail';
+      return (family, effort);
+    }
+
+    // Special readable formatting for GPT models (gpt-6.1-sol -> GPT-6.1 Sol, gpt-4o -> GPT-4o)
     if (parts.isNotEmpty && parts.first.toLowerCase() == 'gpt') {
       final rest = parts.sublist(1);
       if (rest.isEmpty) return ('GPT', effort);
-      final version = rest.first;
-      final tail = rest.sublist(1).map(_titleWord).join(' ');
+      var version = rest.first;
+      var tailStart = 1;
+      if (rest.length >= 2 &&
+          _digitsRe.hasMatch(version) &&
+          _digitsRe.hasMatch(rest[1])) {
+        version = '$version.${rest[1]}';
+        tailStart = 2;
+      }
+      final tail = rest.sublist(tailStart).map(_titleWord).join(' ');
       final family = tail.isEmpty ? 'GPT-$version' : 'GPT-$version $tail';
       return (family, effort);
     }

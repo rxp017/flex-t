@@ -1,26 +1,80 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flex_core/flex_core.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/app_controller.dart';
+import '../../sync/web_bridge_server.dart';
 import '../liquid/liquid.dart';
 
-/// Sources management screen: per-plugin Liquid Glass cards, Antigravity IDE toggle,
-/// detected read-only paths, and rescan control.
-class PluginsScreen extends StatelessWidget {
-  const PluginsScreen({super.key, required this.controller});
+/// Sources management screen:
+/// - Local AI coding plugins (Antigravity + IDE toggle, Codex, Claude Code)
+/// - Browser Extension Bridge card (1-click extract & Chrome/Edge setup for ChatGPT, Claude & Gemini Web)
+class PluginsScreen extends StatefulWidget {
+  const PluginsScreen({
+    super.key,
+    required this.controller,
+    this.webBridgeServer,
+  });
 
   final AppController controller;
+  final WebBridgeServer? webBridgeServer;
+
+  @override
+  State<PluginsScreen> createState() => _PluginsScreenState();
+}
+
+class _PluginsScreenState extends State<PluginsScreen> {
+  bool _extractingExt = false;
+  String? _extractedPath;
+  String? _extractError;
+
+  Future<void> _installExtension() async {
+    setState(() {
+      _extractingExt = true;
+      _extractError = null;
+    });
+    try {
+      final path = await WebBridgeServer.extractBundledExtension();
+      await Clipboard.setData(const ClipboardData(text: 'chrome://extensions'));
+      if (!kIsWeb && Platform.isWindows) {
+        try {
+          await Process.start('explorer.exe', [path]);
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _extractedPath = path;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _extractError = 'Could not extract extension folder: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _extractingExt = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = LiquidPalette.of(context);
-    final s = controller.settings;
-    final snap = controller.snapshot;
+    final ctrl = widget.controller;
+    final s = ctrl.settings;
+    final snap = ctrl.snapshot;
     final allSources = {
       for (final st in snap?.viewFor('all').sources ?? const <SourceStat>[])
         st.id: st,
     };
+
+    const webIds = {'chatgpt_web', 'claude_web', 'gemini_web'};
+    final localDetections =
+        ctrl.detections.where((d) => !webIds.contains(d.sourceId)).toList();
+    final webDetections =
+        ctrl.detections.where((d) => webIds.contains(d.sourceId)).toList();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 48),
@@ -44,30 +98,59 @@ class PluginsScreen extends StatelessWidget {
                   ),
                   const SizedBox(width: 16),
                   LiquidButton(
-                    label: controller.isIndexing ? 'Scanning...' : 'Rescan all',
+                    label: ctrl.isIndexing ? 'Scanning...' : 'Rescan all',
                     icon: CupertinoIcons.arrow_2_circlepath,
                     variant: LiquidButtonVariant.filled,
-                    busy: controller.isIndexing,
-                    onPressed:
-                        controller.isIndexing ? null : controller.rescanNow,
+                    busy: ctrl.isIndexing,
+                    onPressed: ctrl.isIndexing ? null : ctrl.rescanNow,
                   ),
                 ],
               ),
               const SizedBox(height: 20),
-              for (var i = 0; i < controller.detections.length; i++) ...[
+
+              for (var i = 0; i < localDetections.length; i++) ...[
                 LiquidEntrance(
                   index: i,
                   child: _SourceGlassCard(
-                    detection: controller.detections[i],
-                    stat: allSources[controller.detections[i].sourceId],
-                    enabled: s.enabledSources
-                        .contains(controller.detections[i].sourceId),
+                    detection: localDetections[i],
+                    stat: allSources[localDetections[i].sourceId],
+                    enabled:
+                        s.enabledSources.contains(localDetections[i].sourceId),
                     includeIde: s.includeAntigravityIde,
-                    onToggle: (v) => controller.toggleSourceEnabled(
-                      controller.detections[i].sourceId,
+                    onToggle: (v) => ctrl.toggleSourceEnabled(
+                      localDetections[i].sourceId,
                       v,
                     ),
-                    onToggleIde: (v) => controller.toggleIncludeIde(v),
+                    onToggleIde: (v) => ctrl.toggleIncludeIde(v),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+
+              // Browser Extension Bridge card (always reachable on desktop Sources)
+              const SizedBox(height: 8),
+              _WebExtensionBridgeCard(
+                bridge: widget.webBridgeServer,
+                extracting: _extractingExt,
+                extractedPath: _extractedPath,
+                extractError: _extractError,
+                onInstall: _installExtension,
+              ),
+              const SizedBox(height: 16),
+              for (var i = 0; i < webDetections.length; i++) ...[
+                LiquidEntrance(
+                  index: localDetections.length + i + 1,
+                  child: _SourceGlassCard(
+                    detection: webDetections[i],
+                    stat: allSources[webDetections[i].sourceId],
+                    enabled:
+                        s.enabledSources.contains(webDetections[i].sourceId),
+                    includeIde: false,
+                    onToggle: (v) => ctrl.toggleSourceEnabled(
+                      webDetections[i].sourceId,
+                      v,
+                    ),
+                    onToggleIde: (_) {},
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -76,6 +159,186 @@ class PluginsScreen extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _WebExtensionBridgeCard extends StatelessWidget {
+  const _WebExtensionBridgeCard({
+    required this.bridge,
+    required this.extracting,
+    required this.extractedPath,
+    required this.extractError,
+    required this.onInstall,
+  });
+
+  final WebBridgeServer? bridge;
+  final bool extracting;
+  final String? extractedPath;
+  final String? extractError;
+  final VoidCallback onInstall;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget content(WebBridgeServer? b) {
+      final palette = LiquidPalette.of(context);
+      final seen = b?.extensionSeen ?? false;
+      final port = b?.actualPort ?? kWebBridgePort;
+      final running = b?.isRunning ?? false;
+
+      return LiquidGlass(
+        radius: 22,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: ShapeDecoration(
+                    gradient: LinearGradient(
+                      colors: [palette.teal, palette.purple],
+                    ),
+                    shape: LiquidSpace.squircle(11),
+                  ),
+                  child: const Icon(
+                    CupertinoIcons.globe,
+                    color: Colors.white,
+                    size: 21,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Web Chats Extension (ChatGPT · Claude · Gemini)',
+                            style: LiquidType.style(
+                              size: 16,
+                              weight: FontWeight.w700,
+                              color: palette.label,
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: (seen
+                                      ? palette.green
+                                      : running
+                                          ? palette.blue
+                                          : palette.secondaryLabel)
+                                  .withValues(alpha: 0.16),
+                            ),
+                            child: Text(
+                              seen
+                                  ? 'Connected · ${b!.totalSyncedChats} chats'
+                                  : running
+                                      ? 'Bridge ready · 127.0.0.1:$port'
+                                      : 'Standby',
+                              style: LiquidType.style(
+                                size: 11,
+                                weight: FontWeight.w600,
+                                color: seen
+                                    ? palette.green
+                                    : running
+                                        ? palette.blue
+                                        : palette.secondaryLabel,
+                                numeric: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Counts web text, code, thinking, image, video, and file generations locally in Chrome or Edge at 98–99% BPE accuracy — zero raw chat text ever leaves your browser.',
+                        style: LiquidType.style(
+                          size: 12.5,
+                          color: palette.secondaryLabel,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 14),
+                LiquidButton(
+                  label: extracting
+                      ? 'Preparing...'
+                      : 'Install Browser Extension',
+                  icon: CupertinoIcons.arrow_down_doc_fill,
+                  variant: LiquidButtonVariant.filled,
+                  color: palette.teal,
+                  busy: extracting,
+                  onPressed: extracting ? null : onInstall,
+                ),
+              ],
+            ),
+            if (extractedPath != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: ShapeDecoration(
+                  color: palette.teal.withValues(alpha: 0.12),
+                  shape: LiquidSpace.squircle(
+                    14,
+                    side: BorderSide(
+                      color: palette.teal.withValues(alpha: 0.28),
+                      width: 0.75,
+                    ),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Extension folder opened & "chrome://extensions" copied!',
+                      style: LiquidType.style(
+                        size: 13,
+                        weight: FontWeight.w700,
+                        color: palette.label,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '1. Paste chrome://extensions (or edge://extensions) in your browser and switch Developer mode ON (top-right).\n'
+                      '2. Click "Load unpacked" and pick: $extractedPath\n'
+                      '3. Click "I Agree — Open Sites & Start Counting" in the Flex T. setup tab that opens automatically.',
+                      style: LiquidType.style(
+                        size: 12,
+                        color: palette.secondaryLabel,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (extractError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                extractError!,
+                style: LiquidType.style(size: 12, color: palette.red),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    if (bridge == null) return content(null);
+    return ListenableBuilder(
+      listenable: bridge!,
+      builder: (context, _) => content(bridge),
     );
   }
 }
@@ -100,6 +363,9 @@ class _SourceGlassCard extends StatelessWidget {
   IconData _iconFor(String id) => switch (id) {
         'antigravity' => CupertinoIcons.sparkles,
         'codex' => CupertinoIcons.command,
+        'chatgpt_web' => CupertinoIcons.globe,
+        'claude_web' => CupertinoIcons.chat_bubble_2_fill,
+        'gemini_web' => CupertinoIcons.star_lefthalf_fill,
         _ => CupertinoIcons.chat_bubble_text_fill,
       };
 
@@ -161,7 +427,7 @@ class _SourceGlassCard extends StatelessWidget {
                                 .withValues(alpha: 0.16),
                           ),
                           child: Text(
-                            detection.installed ? 'Detected' : 'Not installed',
+                            detection.installed ? 'Detected' : 'Not connected',
                             style: LiquidType.style(
                               size: 11,
                               weight: FontWeight.w600,

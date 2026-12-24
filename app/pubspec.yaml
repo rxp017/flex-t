@@ -1,7 +1,7 @@
 name: flex_t
-description: Flex T. — Liquid Glass AI token dashboard for Antigravity, Codex, and Claude Code.
+description: Flex T. — Liquid Glass AI token dashboard for Antigravity, Codex, Claude Code, ChatGPT, Claude & Gemini Web.
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: ^3.10.0
@@ -57,6 +57,7 @@ flutter:
   assets:
     - assets/tray_icon.ico
     - assets/tray_icon.png
+    - assets/web_extension/
   fonts:
     - family: Inter
       fonts:

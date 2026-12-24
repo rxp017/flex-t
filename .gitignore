@@ -5,6 +5,7 @@ build/
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
+extension/node_modules/
 *.iml
 *.ipr
 *.iws

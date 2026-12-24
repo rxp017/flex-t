@@ -171,7 +171,7 @@ class ProjectsAndToolsSection extends StatelessWidget {
                   ),
                   const SizedBox(width: 9),
                   Text(
-                    'Tools & Skills',
+                    'Tools, Media & Skills',
                     style: LiquidType.style(
                       size: mobile ? 18 : 16,
                       weight: FontWeight.w700,
@@ -192,7 +192,7 @@ class ProjectsAndToolsSection extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Text(
-            'MOST USED TOOLS',
+            'TOOLS & GENERATIONS',
             style: LiquidType.style(
               size: 10.5,
               weight: FontWeight.w600,
@@ -216,10 +216,10 @@ class ProjectsAndToolsSection extends StatelessWidget {
               children: [
                 for (final t in view.tools.take(12))
                   _GlassMetricChip(
-                    icon: CupertinoIcons.chevron_left_slash_chevron_right,
+                    icon: _toolIconFor(t.name),
                     label: t.name,
                     count: LiquidFormat.exact(t.count),
-                    accent: palette.blue,
+                    accent: _toolAccentFor(t.name, palette),
                   ),
               ],
             ),
@@ -282,6 +282,28 @@ class ProjectsAndToolsSection extends StatelessWidget {
       },
     );
   }
+}
+
+IconData _toolIconFor(String name) {
+  final low = name.toLowerCase();
+  if (low.contains('image')) return CupertinoIcons.photo_fill;
+  if (low.contains('video')) return CupertinoIcons.film_fill;
+  if (low.contains('file') || low.contains('upload')) {
+    return CupertinoIcons.doc_fill;
+  }
+  if (low.contains('search') || low.contains('web')) {
+    return CupertinoIcons.globe;
+  }
+  return CupertinoIcons.chevron_left_slash_chevron_right;
+}
+
+Color _toolAccentFor(String name, LiquidPalette palette) {
+  final low = name.toLowerCase();
+  if (low.contains('image')) return palette.pink;
+  if (low.contains('video')) return palette.purple;
+  if (low.contains('file') || low.contains('upload')) return palette.orange;
+  if (low.contains('search') || low.contains('web')) return palette.teal;
+  return palette.blue;
 }
 
 class _GlassMetricChip extends StatelessWidget {

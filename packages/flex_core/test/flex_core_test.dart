@@ -977,4 +977,136 @@ void main() {
       );
     });
   });
+
+  group('WebChatsPlugin (ChatGPT Web, Claude Web, Gemini Web)', () {
+    test('indexes web ledgers, media/code generation counts, model names, and account swaps', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_web_plugin_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final gptDir = Directory(p.join(tmp.path, 'chatgpt_web'))..createSync(recursive: true);
+      final claudeDir = Directory(p.join(tmp.path, 'claude_web'))..createSync(recursive: true);
+      final geminiDir = Directory(p.join(tmp.path, 'gemini_web'))..createSync(recursive: true);
+
+      final accFile = File(p.join(gptDir.path, '_account.json'));
+      accFile.writeAsStringSync(
+        jsonEncode({
+          'account_key': 'chatgpt_web:alex@example.com',
+          'label': 'alex@example.com',
+          'email': 'alex@example.com',
+        }),
+      );
+
+      final t0 = DateTime(2026, 12, 20, 11, 0).millisecondsSinceEpoch / 1000.0;
+      File(p.join(gptDir.path, 'conv-gpt-1.json')).writeAsStringSync(
+        jsonEncode({
+          'conv_id': 'conv-gpt-1',
+          'title': 'Product launch mockups & code',
+          'account_key': 'chatgpt_web:alex@example.com',
+          'account_label': 'alex@example.com',
+          'account_email': 'alex@example.com',
+          'first_ts': t0,
+          'last_ts': t0 + 300,
+          'turns': [
+            {
+              'step': 'turn-0',
+              'ts': t0,
+              'model': 'gpt-4o',
+              'input': 300,
+              'cache_read': 0,
+              'output': 1850,
+              'thinking': 0,
+            },
+            {
+              'step': 'turn-1',
+              'ts': t0 + 300,
+              'model': 'o3-mini-high',
+              'input': 200,
+              'cache_read': 2150,
+              'output': 2400,
+              'thinking': 1500,
+            },
+          ],
+          'tool_counts': {
+            'Code blocks generated': 3,
+            'Images generated': 1,
+            'Files generated': 1,
+          },
+        }),
+      );
+
+      File(p.join(geminiDir.path, 'conv-gem-1.json')).writeAsStringSync(
+        jsonEncode({
+          'conv_id': 'conv-gem-1',
+          'title': 'Veo promo clip',
+          'first_ts': t0 + 600,
+          'last_ts': t0 + 600,
+          'turns': [
+            {
+              'step': 'turn-0',
+              'ts': t0 + 600,
+              'model': 'gemini-2.5-pro',
+              'input': 120,
+              'cache_read': 0,
+              'output': 2820,
+              'thinking': 500,
+            },
+          ],
+          'tool_counts': {
+            'Videos generated': 1,
+          },
+        }),
+      );
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [
+          WebChatsPlugin.chatgpt(baseDir: tmp.path),
+          WebChatsPlugin.claude(baseDir: tmp.path),
+          WebChatsPlugin.gemini(baseDir: tmp.path),
+        ],
+        settings: const FlexSettings(
+          enabledSources: {'chatgpt_web', 'claude_web', 'gemini_web'},
+        ),
+      );
+
+      expect((await WebChatsPlugin.claude(baseDir: tmp.path).detect()).installed, isFalse);
+      expect((await WebChatsPlugin.chatgpt(baseDir: tmp.path).detect()).itemCount, 1);
+
+      final first = await engine.scanAll(now: t0 + 1000);
+      expect(first.prompts, isEmpty);
+
+      final vGpt = first.snapshot.viewFor('chatgpt_web');
+      expect(vGpt.totals.tokens, 300 + 1850 + 200 + 2150 + 2400);
+      expect(vGpt.totals.tokensNoCache, 300 + 1850 + 200 + 2400);
+      expect(vGpt.totals.thinking, 1500);
+      expect(vGpt.models.map((m) => m.name), containsAll(['GPT-4o', 'OpenAI o3 Mini']));
+      expect(
+        {for (final t in vGpt.tools) t.name: t.count},
+        {
+          'Code blocks generated': 3,
+          'Images generated': 1,
+          'Files generated': 1,
+        },
+      );
+
+      final vAll = first.snapshot.viewFor('all');
+      expect(vAll.totals.tokens, 6900 + 2940);
+      expect(vAll.tools.any((t) => t.name == 'Videos generated' && t.count == 1), isTrue);
+
+      // Swap ChatGPT Web account -> prompts automatically
+      accFile.writeAsStringSync(
+        jsonEncode({
+          'account_key': 'chatgpt_web:work@example.com',
+          'label': 'work@example.com',
+          'email': 'work@example.com',
+        }),
+      );
+      final swapped = await engine.scanAll(now: t0 + 1200);
+      expect(swapped.prompts.length, 1);
+      expect(swapped.prompts.first.account.accountKey, 'chatgpt_web:work@example.com');
+      expect(claudeDir.existsSync(), isTrue);
+    });
+  });
 }

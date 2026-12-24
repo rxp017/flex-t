@@ -5,20 +5,24 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'liquid_tokens.dart';
+import 'liquid_window_controls.dart';
 
-/// macOS-style transparent 56px top toolbar with drag-to-move and double-click maximize
-/// strictly on the empty/title region so trailing interactive controls respond instantly.
+/// Transparent 56px desktop top toolbar with drag-to-move, double-click maximize
+/// on the title region, interactive trailing controls, and Windows 11 caption buttons
+/// pinned flush to the top-right corner.
 class LiquidToolbar extends StatelessWidget {
   const LiquidToolbar({
     super.key,
     required this.title,
     this.subtitle,
     this.trailing = const [],
+    this.showWindowControls = true,
   });
 
   final String title;
   final String? subtitle;
   final List<Widget> trailing;
+  final bool showWindowControls;
 
   Future<void> _toggleMaximize() async {
     if (kIsWeb || !Platform.isWindows) return;
@@ -37,8 +41,9 @@ class LiquidToolbar extends StatelessWidget {
 
     return Container(
       height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: EdgeInsets.only(left: 24, right: showWindowControls ? 0 : 24),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
             child: GestureDetector(
@@ -71,15 +76,24 @@ class LiquidToolbar extends StatelessWidget {
             ),
           ),
           if (trailing.isNotEmpty) ...[
-            const SizedBox(width: 16),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < trailing.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  trailing[i],
+            const SizedBox(width: 14),
+            Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < trailing.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    trailing[i],
+                  ],
                 ],
-              ],
+              ),
+            ),
+          ],
+          if (showWindowControls) ...[
+            const SizedBox(width: 12),
+            const Align(
+              alignment: Alignment.topRight,
+              child: LiquidWindowControls(),
             ),
           ],
         ],

@@ -12,6 +12,7 @@ import 'state/app_controller.dart';
 import 'state/tray_window_service.dart';
 import 'sync/sync_config.dart';
 import 'sync/sync_service.dart';
+import 'sync/web_bridge_server.dart';
 import 'ui/liquid/liquid.dart';
 import 'ui/shell/desktop_shell.dart';
 import 'viewer/viewer_controller.dart';
@@ -97,9 +98,26 @@ Future<void> main() async {
 
   final controller = AppController(trayService: trayService);
   final syncService = SyncService();
-  trayService.setOnBeforeQuit(() => syncService.pushBeforeQuit());
+  WebBridgeServer? webBridge;
+  try {
+    webBridge = await WebBridgeServer.start(
+      onIngested: () => unawaited(controller.rescanNow()),
+    );
+  } catch (e) {
+    debugPrint('[FlexT WebBridge] Failed to start loopback bridge: $e');
+  }
+  trayService.setOnBeforeQuit(() async {
+    await webBridge?.close();
+    await syncService.pushBeforeQuit();
+  });
   unawaited(syncService.attach(controller));
-  runApp(FlexApp(controller: controller, syncService: syncService));
+  runApp(
+    FlexApp(
+      controller: controller,
+      syncService: syncService,
+      webBridgeServer: webBridge,
+    ),
+  );
 }
 
 class FlexApp extends StatelessWidget {
@@ -107,12 +125,14 @@ class FlexApp extends StatelessWidget {
     super.key,
     required this.controller,
     this.syncService,
+    this.webBridgeServer,
     this.dashboardScrollController,
     this.referenceToday,
   });
 
   final AppController controller;
   final SyncService? syncService;
+  final WebBridgeServer? webBridgeServer;
   final ScrollController? dashboardScrollController;
   final DateTime? referenceToday;
 
@@ -134,6 +154,7 @@ class FlexApp extends StatelessWidget {
           home: DesktopShell(
             controller: controller,
             syncService: syncService,
+            webBridgeServer: webBridgeServer,
             dashboardScrollController: dashboardScrollController,
             referenceToday: referenceToday,
           ),

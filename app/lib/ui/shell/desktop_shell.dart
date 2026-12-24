@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/app_controller.dart';
 import '../../sync/sync_service.dart';
+import '../../sync/web_bridge_server.dart';
 import '../liquid/liquid.dart';
 import '../screens/chats_screen.dart';
 import '../screens/dashboard_screen.dart';
@@ -24,12 +25,14 @@ class DesktopShell extends StatelessWidget {
     super.key,
     required this.controller,
     this.syncService,
+    this.webBridgeServer,
     this.dashboardScrollController,
     this.referenceToday,
   });
 
   final AppController controller;
   final SyncService? syncService;
+  final WebBridgeServer? webBridgeServer;
   final ScrollController? dashboardScrollController;
   final DateTime? referenceToday;
 
@@ -90,11 +93,22 @@ class DesktopShell extends StatelessWidget {
           NavTab.settings => ('Settings', null),
         };
 
+        final allSources = {
+          for (final st
+              in controller.snapshot?.viewFor('all').sources ?? const [])
+            st.id: st,
+        };
         final orderedSources = [
           'all',
           for (final id in ['antigravity', 'codex', 'claude_code'])
             if (controller.settings.enabledSources.contains(id)) id,
+          for (final id in ['chatgpt_web', 'claude_web', 'gemini_web'])
+            if (controller.settings.enabledSources.contains(id) &&
+                ((allSources[id]?.tokens ?? 0) > 0 ||
+                    controller.sourceFilter == id))
+              id,
         ];
+        final useCompactSourceNames = orderedSources.length > 4;
 
         return Scaffold(
           backgroundColor: Colors.transparent,
@@ -117,8 +131,9 @@ class DesktopShell extends StatelessWidget {
                           trailing: [
                             if (controller.selectedTab == NavTab.dashboard)
                               SizedBox(
-                                width: (orderedSources.length * 104.0)
-                                    .clamp(220.0, 424.0),
+                                width: (orderedSources.length *
+                                        (useCompactSourceNames ? 96.0 : 104.0))
+                                    .clamp(220.0, 580.0),
                                 child: LiquidSegmentedControl<String>(
                                   compact: true,
                                   selected: controller.sourceFilter,
@@ -127,8 +142,11 @@ class DesktopShell extends StatelessWidget {
                                     for (final sid in orderedSources)
                                       LiquidSegment(
                                         value: sid,
-                                        label:
-                                            LiquidPalette.nameForSource(sid),
+                                        label: useCompactSourceNames
+                                            ? LiquidPalette.shortNameForSource(
+                                                sid,
+                                              )
+                                            : LiquidPalette.nameForSource(sid),
                                         dotColor: sid == 'all'
                                             ? null
                                             : palette.forSource(sid),
@@ -306,7 +324,10 @@ class DesktopShell extends StatelessWidget {
           referenceToday: referenceToday,
         ),
       NavTab.chats => ChatsScreen(controller: controller),
-      NavTab.plugins => PluginsScreen(controller: controller),
+      NavTab.plugins => PluginsScreen(
+          controller: controller,
+          webBridgeServer: webBridgeServer,
+        ),
       NavTab.phone => PhoneScreen(
           controller: controller,
           syncService: syncService,

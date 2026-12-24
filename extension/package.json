@@ -1,0 +1,17 @@
+{
+  "name": "flex-t-web-extension",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first Flex T. companion extension for ChatGPT Web, Claude Web, and Gemini Web.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/tokenizer_and_parsers.test.mjs"
+  },
+  "dependencies": {
+    "gpt-tokenizer": "^2.9.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Flex T.</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="popup">
+  <div class="card">
+    <div class="header">
+      <img src="icon48.png" alt="Flex T." />
+      <div style="flex: 1;">
+        <h1>Flex T. Web Sync</h1>
+        <div id="popup-bridge" class="pill" style="margin-top: 4px;"><span class="dot"></span><span>Connecting...</span></div>
+      </div>
+    </div>
+
+    <div id="popup-consent" class="hidden">
+      <p class="subtitle" style="margin-bottom: 14px;">
+        Grant permission to start counting your ChatGPT, Claude &amp; Gemini Web tokens locally and syncing them to Flex T.
+      </p>
+      <button id="open-setup-btn" class="btn full">Open Setup &amp; Agree</button>
+    </div>
+
+    <div id="popup-status" class="hidden">
+      <div id="popup-list" class="list" style="margin-bottom: 12px;"></div>
+      <div style="display: flex; gap: 8px;">
+        <button id="popup-sync-all" class="btn" style="flex: 1; padding: 9px 12px; font-size: 12.5px;">Sync All</button>
+        <button id="popup-open-welcome" class="btn secondary">Dashboard</button>
+      </div>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

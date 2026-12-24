@@ -44,17 +44,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           backgroundColor: Colors.transparent,
           body: Column(
             children: [
-              // Frameless window drag strip with macOS traffic lights
-              const DragToMoveArea(
-                child: SizedBox(
-                  height: 46,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 18),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: LiquidTrafficLights(),
+              // Frameless window drag strip with native Windows 11 top-right controls
+              const SizedBox(
+                height: 40,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: DragToMoveArea(child: SizedBox.expand())),
+                    Align(
+                      alignment: Alignment.topRight,
+                      child: LiquidWindowControls(),
                     ),
-                  ),
+                  ],
                 ),
               ),
               Expanded(
@@ -80,7 +81,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Widget _buildStep1(BuildContext context, AppController ctrl) {
     final palette = LiquidPalette.of(context);
     final s = ctrl.settings;
-    final dets = ctrl.detections;
+    const localIds = {'antigravity', 'codex', 'claude_code'};
+    final dets = ctrl.detections
+        .where((d) => localIds.contains(d.sourceId))
+        .toList();
 
     return LiquidGlass(
       radius: 28,

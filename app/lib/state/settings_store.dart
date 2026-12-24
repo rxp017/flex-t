@@ -11,7 +11,14 @@ class AppSettingsData {
   const AppSettingsData({
     required this.profile,
     this.onboardingDone = false,
-    this.enabledSources = const {'antigravity', 'codex', 'claude_code'},
+    this.enabledSources = const {
+      'antigravity',
+      'codex',
+      'claude_code',
+      'chatgpt_web',
+      'claude_web',
+      'gemini_web',
+    },
     this.includeAntigravityIde = true,
     this.includeCache = true,
     this.privateMode = false,
@@ -115,6 +122,7 @@ class AppSettingsData {
         'profile': profile.toJson(),
         'onboarding_done': onboardingDone,
         'enabled_sources': enabledSources.toList()..sort(),
+        'web_sources_migrated_v3': true,
         'include_antigravity_ide': includeAntigravityIde,
         'include_cache': includeCache,
         'private_mode': privateMode,
@@ -132,7 +140,10 @@ class AppSettingsData {
     final rawSources = m['enabled_sources'];
     final sources = rawSources is List
         ? rawSources.map((e) => e.toString()).toSet()
-        : def.enabledSources;
+        : Set<String>.from(def.enabledSources);
+    if (m['web_sources_migrated_v3'] != true) {
+      sources.addAll(const {'chatgpt_web', 'claude_web', 'gemini_web'});
+    }
     final rawRules = m['pricing_rules'];
     final rules = rawRules is List
         ? rawRules

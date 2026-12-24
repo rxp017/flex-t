@@ -15,3 +15,4 @@ export 'liquid_switch.dart';
 export 'liquid_tokens.dart';
 export 'liquid_toolbar.dart';
 export 'liquid_traffic_lights.dart';
+export 'liquid_window_controls.dart';

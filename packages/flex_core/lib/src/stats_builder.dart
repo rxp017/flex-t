@@ -9,6 +9,9 @@ const _sourceMeta = <String, (String, String)>{
   'antigravity': ('Antigravity', '#4F8BFF'),
   'codex': ('Codex', '#10B981'),
   'claude_code': ('Claude Code', '#F97316'),
+  'chatgpt_web': ('ChatGPT Web', '#10A37F'),
+  'claude_web': ('Claude Web', '#FF6B4A'),
+  'gemini_web': ('Gemini Web', '#8E75FF'),
 };
 
 const _weekdayNames = [

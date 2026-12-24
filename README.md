@@ -5,8 +5,8 @@
 <h1 align="center">Flex T.</h1>
 
 <p align="center">
-  <strong>Local-first, Apple Liquid Glass AI token counter &amp; flex dashboard for Windows and Android.</strong><br/>
-  Built for <strong>Antigravity</strong> (+ IDE toggle), <strong>Codex</strong>, and <strong>Claude Code</strong> — tuned for 120 FPS smoothness and end-to-end encrypted phone sync.
+  <strong>Local-first Liquid Glass AI token counter &amp; flex dashboard for Windows, Android, and Web Chats.</strong><br/>
+  Built for <strong>Antigravity</strong> (+ IDE toggle), <strong>Codex</strong>, <strong>Claude Code</strong>, plus <strong>ChatGPT Web</strong>, <strong>Claude Web</strong>, and <strong>Gemini Web</strong> — tuned for 120 FPS smoothness and end-to-end encrypted phone sync.
 </p>
 
 <p align="center">
@@ -16,6 +16,10 @@
   &nbsp;
   <a href="https://github.com/rxp017/flex-t/releases/latest/download/FlexT-android.apk">
     <img src="https://img.shields.io/badge/Download_for_Android-APK_Companion-30D158?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/rxp017/flex-t/releases/latest/download/FlexT-web-extension.zip">
+    <img src="https://img.shields.io/badge/Browser_Extension-Chrome_%26_Edge_MV3-FF9F0A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Download Browser Extension" />
   </a>
   &nbsp;
   <a href="https://github.com/rxp017/flex-t/releases/latest/download/FlexT-Setup-x64.exe">
@@ -105,6 +109,14 @@
 
 > **SmartScreen & Firewall tip:** Because open-source releases are unsigned, Windows SmartScreen may ask before the first launch — click **More info → Run anyway**. If Windows Firewall prompts for local network access, allow **Private networks** for instant same-Wi-Fi syncing with your phone.
 
+### Browser Extension — ChatGPT, Claude & Gemini Web (3 Steps)
+
+Count your full web chat history — including multi-turn context caching, reasoning tokens, **image generation, video generation, file generation, and code generation** — with exact `o200k_base` BPE tokenization:
+
+1. In the **Flex T.** desktop app, open **Sources → Install Browser Extension** (this unpacks the bundled extension folder and opens it automatically — or download **[`FlexT-web-extension.zip`](https://github.com/rxp017/flex-t/releases/latest/download/FlexT-web-extension.zip)** and extract it).
+2. In Chrome or Edge, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and pick that folder.
+3. On the Flex T. setup tab that opens, click **I Agree — Open All 3 Sites & Start Counting** (if any site is signed out, Flex T. guides you to sign in first, then automatically loads and counts your entire chat history + live turns).
+
 ### Android Mobile Companion (3 Steps)
 
 1. Download **[`FlexT-android.apk`](https://github.com/rxp017/flex-t/releases/latest/download/FlexT-android.apk)** on your Android phone and install it.
@@ -115,7 +127,8 @@
 
 ## Key Features
 
-- **Apple Liquid Glass UI (Dark & Light)** — Real GLSL edge-lensing & Fresnel refraction over a pre-baked mesh wallpaper (zero per-frame `BackdropFilter`), continuous superellipse geometry, bundled Inter / InterDisplay typography, and `CupertinoIcons`.
+- **Liquid Glass UI with native Windows 11 controls (Dark & Light)** — Real GLSL edge-lensing & Fresnel refraction over a pre-baked mesh wallpaper (zero per-frame `BackdropFilter`), Windows-native top-right caption buttons, bundled Inter / InterDisplay typography, and `CupertinoIcons`.
+- **Web Chats companion extension (98–99% accuracy)** — Consent-first Chrome/Edge MV3 extension for **ChatGPT Web**, **Claude Web**, and **Gemini Web** that auto-loads entire paginated/scrolled histories, runs real bundled `o200k_base` BPE tokenization in memory, counts image/video/file/code/thinking generations, and streams privacy-safe numeric ledgers over `127.0.0.1` (zero raw chat text stored).
 - **Engineered for 120 FPS** — Isolated GPU-cached card layers, zero-rebuild scroll paths, adaptive frame-time monitoring (`Auto / Full / Reduced` effects in Settings), and native highest-refresh-rate promotion on 90 Hz / 120 Hz Android displays.
 - **Live rolling counter & pace** — Rolling odometer hero with 3-ring Activity Cluster (Daily Goal, Streak, Cache Hit), live 5-minute token pace, 60-minute sparkline, and system tray watcher.
 - **Years of history in seconds** — Pure-Dart incremental SQLite WAL indexer reads Antigravity, Codex (`.jsonl` and archived `.jsonl.zst`), and Claude Code logs strictly read-only.
@@ -135,6 +148,9 @@ Flex T. never writes to or locks any AI tool's directory. External databases are
 | **Antigravity** | `~/.gemini/antigravity` (+ optional `~/.gemini/antigravity-ide` toggle) | Reads transcripts and conversation state; detects Antigravity App & IDE accounts separately and deduplicates repeating chats automatically. |
 | **Codex** | `~/.codex` | Incrementally indexes live `.jsonl` and archived `.jsonl.zst` sessions across all local accounts, plus 5h / 7d usage limits. |
 | **Claude Code** | `~/.claude/projects` | Incrementally indexes per-project session logs with cache read/write breakdown. |
+| **ChatGPT Web** | Local loopback bridge (`127.0.0.1`) | Browser extension reads full branching history, o1/o3/o4 reasoning, DALL-E/GPT-Image, Code Interpreter & sandbox files. |
+| **Claude Web** | Local loopback bridge (`127.0.0.1`) | Browser extension reads full org chat trees, Extended Thinking traces, Artifacts, and attachments. |
+| **Gemini Web** | Local loopback bridge (`127.0.0.1`) | Browser extension auto-scrolls sidebar + chat history and captures thinking, Imagen images, Veo videos, Canvas & code blocks. |
 
 ---
 

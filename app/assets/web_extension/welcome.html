@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flex T. — Web Token Counter Setup</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="header">
+        <img src="icon128.png" alt="Flex T." />
+        <div style="flex: 1;">
+          <h1>Flex T. Web Token Counter</h1>
+          <p class="subtitle">Count ChatGPT, Claude &amp; Gemini Web text, thinking, code, image, video &amp; file tokens locally.</p>
+        </div>
+        <div id="bridge-pill" class="pill"><span class="dot"></span><span>Checking Flex T...</span></div>
+      </div>
+
+      <!-- STEP 1: EXPLICIT PERMISSION -->
+      <section id="consent-section">
+        <div class="pledge">
+          <strong>100% Local &amp; Privacy-First Permission</strong><br/>
+          Before Flex T. opens any website or counts a single token, please confirm you want this extension to:
+          <ul style="margin: 8px 0 4px 18px; padding: 0;">
+            <li>Open your selected AI chat sites (ChatGPT, Claude, Gemini) and guide you to sign in if any account is signed out.</li>
+            <li>Load your full chat history &amp; watch live turns locally in your browser using an exact BPE tokenizer (<code>o200k_base</code>) plus multimodal image, video, file &amp; code generation counters.</li>
+            <li>Send <strong>only numeric token counts, model names, timestamps, and chat titles</strong> to your local Flex T. app on <code>127.0.0.1</code> — zero prompt or reply text is ever stored or uploaded.</li>
+          </ul>
+        </div>
+
+        <div class="list">
+          <label class="row">
+            <div class="row-left">
+              <span class="swatch" style="background: var(--chatgpt);"></span>
+              <div>
+                <div class="row-title">ChatGPT Web</div>
+                <div class="row-sub">chatgpt.com · Full history API + GPT-4o / o3 / Canvas / DALL·E / Python files</div>
+              </div>
+            </div>
+            <input type="checkbox" id="chk-chatgpt" checked />
+          </label>
+          <label class="row">
+            <div class="row-left">
+              <span class="swatch" style="background: var(--claude);"></span>
+              <div>
+                <div class="row-title">Claude Web</div>
+                <div class="row-sub">claude.ai · Full history + Extended Thinking + Artifacts, code &amp; files</div>
+              </div>
+            </div>
+            <input type="checkbox" id="chk-claude" checked />
+          </label>
+          <label class="row">
+            <div class="row-left">
+              <span class="swatch" style="background: var(--gemini);"></span>
+              <div>
+                <div class="row-title">Gemini Web</div>
+                <div class="row-sub">gemini.google.com · Auto-scroll sidebar &amp; chats + Imagen images, Veo videos &amp; code</div>
+              </div>
+            </div>
+            <input type="checkbox" id="chk-gemini" checked />
+          </label>
+        </div>
+
+        <button id="agree-btn" class="btn full">I Agree — Open All 3 Sites &amp; Start Counting</button>
+      </section>
+
+      <!-- STEP 2: LIVE LOGIN GUIDANCE & FULL HISTORY SYNC -->
+      <section id="sync-section" class="hidden">
+        <div id="login-hint-banner" class="pledge hidden" style="border-color: rgba(255, 159, 10, 0.35);">
+          <strong style="color: #ffd60a;">Action needed: Sign in to any account marked below</strong><br/>
+          Click <strong>Open Tab to Sign In</strong> next to any signed-out site. The moment you finish signing in, Flex T. detects your session automatically and begins counting your full chat history.
+        </div>
+
+        <div id="providers-container" class="list"></div>
+
+        <div style="display: flex; gap: 10px; margin-top: 14px;">
+          <button id="resync-all-btn" class="btn" style="flex: 1;">Sync All Sites Now</button>
+          <button id="refresh-bridge-btn" class="btn secondary">Check Laptop Connection</button>
+        </div>
+      </section>
+
+      <div class="footer-row">
+        <span>Flex T. v0.3.0 · Localhost bridge 127.0.0.1</span>
+        <span id="total-tokens-label">0 tokens synced this session</span>
+      </div>
+    </div>
+  </div>
+  <script src="welcome.js"></script>
+</body>
+</html>

@@ -7,6 +7,7 @@ import 'plugins/antigravity_plugin.dart';
 import 'plugins/claude_code_plugin.dart';
 import 'plugins/codex_plugin.dart';
 import 'plugins/source_plugin.dart';
+import 'plugins/web_chats_plugin.dart';
 import 'snapshot.dart';
 import 'stats_builder.dart';
 
@@ -44,6 +45,9 @@ class FlexEngine {
       AntigravityPlugin(includeIde: s.includeAntigravityIde),
       CodexPlugin(),
       ClaudeCodePlugin(),
+      WebChatsPlugin.chatgpt(),
+      WebChatsPlugin.claude(),
+      WebChatsPlugin.gemini(),
     ];
     return FlexEngine(indexDb: db, plugins: plugins, settings: s);
   }
@@ -149,7 +153,14 @@ class FlexEngine {
         now: nowTs,
       ),
     };
-    for (final src in const ['antigravity', 'codex', 'claude_code']) {
+    for (final src in const [
+      'antigravity',
+      'codex',
+      'claude_code',
+      'chatgpt_web',
+      'claude_web',
+      'gemini_web',
+    ]) {
       if (settings.enabledSources.contains(src)) {
         views[src] = statsBuilder.buildView(
           settings: settings,

@@ -472,6 +472,10 @@ class AppController extends ChangeNotifier {
     _isIndexing = true;
     notifyListeners();
     await _engineClient!.triggerScan(markInitialDone: true);
+    try {
+      _detections = await _engineClient!.detect();
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> updateProfile(ProfileConfig profile) async {

@@ -136,6 +136,9 @@ class LiquidPalette {
       'antigravity' => blue,
       'codex' => green,
       'claude_code' => orange,
+      'chatgpt_web' => const Color(0xFF10A37F),
+      'claude_web' => const Color(0xFFFF6B4A),
+      'gemini_web' => const Color(0xFF8E75FF),
       _ => indigo,
     };
   }
@@ -145,6 +148,22 @@ class LiquidPalette {
       'antigravity' => 'Antigravity',
       'codex' => 'Codex',
       'claude_code' => 'Claude Code',
+      'chatgpt_web' => 'ChatGPT Web',
+      'claude_web' => 'Claude Web',
+      'gemini_web' => 'Gemini Web',
+      'all' => 'All',
+      _ => sourceId,
+    };
+  }
+
+  static String shortNameForSource(String sourceId) {
+    return switch (sourceId) {
+      'antigravity' => 'Antigravity',
+      'codex' => 'Codex',
+      'claude_code' => 'Claude CLI',
+      'chatgpt_web' => 'ChatGPT',
+      'claude_web' => 'Claude Web',
+      'gemini_web' => 'Gemini',
       'all' => 'All',
       _ => sourceId,
     };

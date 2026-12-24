@@ -9,7 +9,6 @@ import 'brand_mark.dart';
 import 'liquid_glass.dart';
 import 'liquid_motion.dart';
 import 'liquid_tokens.dart';
-import 'liquid_traffic_lights.dart';
 
 class _SidebarEntry {
   const _SidebarEntry(this.tab, this.label, this.icon, this.section);
@@ -42,11 +41,11 @@ class LiquidSidebar extends StatefulWidget {
 class _LiquidSidebarState extends State<LiquidSidebar>
     with TickerProviderStateMixin {
   static const List<_SidebarEntry> _entries = [
-    _SidebarEntry(NavTab.dashboard, 'Overview', CupertinoIcons.chart_bar_square, 'Library'),
-    _SidebarEntry(NavTab.chats, 'Chats', CupertinoIcons.bubble_left_bubble_right, 'Library'),
-    _SidebarEntry(NavTab.plugins, 'Sources', CupertinoIcons.square_stack_3d_up, 'Library'),
+    _SidebarEntry(NavTab.dashboard, 'Overview', CupertinoIcons.chart_bar_square, 'Analytics'),
+    _SidebarEntry(NavTab.chats, 'Chats', CupertinoIcons.bubble_left_bubble_right, 'Analytics'),
+    _SidebarEntry(NavTab.plugins, 'Sources', CupertinoIcons.square_stack_3d_up, 'Analytics'),
     _SidebarEntry(NavTab.phone, 'Phone', CupertinoIcons.device_phone_portrait, 'Devices'),
-    _SidebarEntry(NavTab.settings, 'Settings', CupertinoIcons.gear, 'App'),
+    _SidebarEntry(NavTab.settings, 'Settings', CupertinoIcons.gear, 'System'),
   ];
 
   static const double _rowH = 36.0;
@@ -130,38 +129,27 @@ class _LiquidSidebarState extends State<LiquidSidebar>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // macOS traffic lights + drag region
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              // Brand header & drag region aligned cleanly with 56px top toolbar
+              SizedBox(
+                height: 56,
+                child: DragToMoveArea(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: Row(
                       children: [
-                        const LiquidTrafficLights(),
-                        const Expanded(
-                          child: DragToMoveArea(child: SizedBox(height: 20)),
+                        const FlexBrandMark(size: 28, tile: true),
+                        const SizedBox(width: 10),
+                        Text(
+                          'Flex T.',
+                          style: LiquidType.style(
+                            size: 16.5,
+                            weight: FontWeight.w700,
+                            color: palette.label,
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 18),
-                    DragToMoveArea(
-                      child: Row(
-                        children: [
-                          const FlexBrandMark(size: 26, tile: true),
-                          const SizedBox(width: 10),
-                          Text(
-                            'Flex T.',
-                            style: LiquidType.style(
-                              size: 16,
-                              weight: FontWeight.w700,
-                              color: palette.label,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
 

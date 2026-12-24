@@ -99,11 +99,20 @@ class _ChatsScreenState extends State<ChatsScreen> {
       }
     }
 
+    final allSources = {
+      for (final st in ctrl.snapshot?.viewFor('all').sources ?? const [])
+        st.id: st,
+    };
     final orderedSources = [
       'all',
       for (final id in ['antigravity', 'codex', 'claude_code'])
         if (ctrl.settings.enabledSources.contains(id)) id,
+      for (final id in ['chatgpt_web', 'claude_web', 'gemini_web'])
+        if (ctrl.settings.enabledSources.contains(id) &&
+            ((allSources[id]?.tokens ?? 0) > 0 || _sourceTab == id))
+          id,
     ];
+    final useShortNames = orderedSources.length > 4;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
@@ -124,7 +133,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     SizedBox(
-                      width: (orderedSources.length * 116.0).clamp(240.0, 480.0),
+                      width: (orderedSources.length *
+                              (useShortNames ? 98.0 : 116.0))
+                          .clamp(240.0, 620.0),
                       child: LiquidSegmentedControl<String>(
                         compact: true,
                         selected: _sourceTab,
@@ -133,7 +144,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                           for (final sid in orderedSources)
                             LiquidSegment(
                               value: sid,
-                              label: LiquidPalette.nameForSource(sid),
+                              label: useShortNames
+                                  ? LiquidPalette.shortNameForSource(sid)
+                                  : LiquidPalette.nameForSource(sid),
                               dotColor: sid == 'all'
                                   ? null
                                   : palette.forSource(sid),

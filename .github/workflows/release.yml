@@ -26,6 +26,18 @@ jobs:
           flutter-version: '3.50.3'
           cache: true
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test and build browser extension
+        working-directory: extension
+        run: |
+          npm ci
+          npm test
+          npm run build
+
       - name: Test flex_core
         working-directory: packages/flex_core
         run: |
@@ -52,6 +64,14 @@ jobs:
           }
           Compress-Archive -Path dist/stage/FlexT -DestinationPath dist/out/FlexT-windows-x64.zip -Force
 
+      - name: Package browser extension ZIP (FlexT-web-extension.zip)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path extension/dist/manifest.json)) {
+            throw "Expected extension/dist/manifest.json not found"
+          }
+          Compress-Archive -Path extension/dist/* -DestinationPath dist/out/FlexT-web-extension.zip -Force
+
       - name: Build Windows installer (Inno Setup)
         continue-on-error: true
         shell: pwsh
@@ -60,7 +80,7 @@ jobs:
           $innoDir = 'C:\Program Files (x86)\Inno Setup 6'
           if (Test-Path $innoDir) { $env:Path = "$innoDir;$env:Path" }
           $rawRef = '${{ github.ref_name }}'
-          $ver = if ($rawRef -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.2.0' }
+          $ver = if ($rawRef -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.3.0' }
           iscc "/Odist\out" "/DMyAppVersion=$ver" installer/flex_t.iss
 
       - name: Upload Windows artifacts
