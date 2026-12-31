@@ -442,6 +442,11 @@ class AntigravityPlugin implements SourcePlugin {
     final appLayouts = appState.appLayoutIds;
 
     final needsV2Migration = writer.getMeta('antigravity_attribution_v2') != '1';
+    final needsOrchestratorV4 =
+        writer.getMeta('antigravity_orchestrator_v4') != '1';
+    final convsNeedingModelReparse = needsOrchestratorV4
+        ? writer.listConvsWithUnresolvedOrOrchestratorModels(id)
+        : const <String>{};
 
     final allCids = <String>{
       ...appDbs.keys,
@@ -548,12 +553,10 @@ class AntigravityPlugin implements SourcePlugin {
         continue;
       }
 
-      final stepAppAcc = originMask == 2
-          ? convAcc
-          : (preserveExisting ? convAcc : appAcc);
-      final stepIdeAcc = originMask == 2
-          ? convAcc
-          : (needsV2Migration || existingConv == null ? ideAcc : convAcc);
+      // Always stamp newly parsed steps with the currently active surface account;
+      // existing historical steps keep their original account_key via upsertEventsBatchPreservingAccount.
+      final stepAppAcc = originMask == 2 ? ideAcc : appAcc;
+      final stepIdeAcc = ideAcc;
 
       final convChanged = _scanConversation(
         writer: writer,
@@ -569,7 +572,8 @@ class AntigravityPlugin implements SourcePlugin {
         summary: _summaryCache[cid],
         summaryChanged: sumChanged,
         existingConv: existingConv,
-        forceCrossSurfaceReparse: needsV2Migration && originMask == 3,
+        forceCrossSurfaceReparse: (needsV2Migration && originMask == 3) ||
+            convsNeedingModelReparse.contains(cid),
         sessionGapSec: sessionGapSec,
       );
       if (convChanged) {
@@ -620,6 +624,17 @@ class AntigravityPlugin implements SourcePlugin {
         );
         writer.setMeta('antigravity_attribution_v2', '1');
       });
+      changed = true;
+    }
+
+    if (needsOrchestratorV4) {
+      writer.setMeta('antigravity_orchestrator_v4', '1');
+      changed = true;
+    }
+
+    if (writer.migrateCanonicalModelsAndAntigravityAccounts(
+      activeAppAccountKey: appState.account?.accountKey,
+    )) {
       changed = true;
     }
 
@@ -759,30 +774,49 @@ class AntigravityPlugin implements SourcePlugin {
     }) {
       mergedStepsTs.addAll(parsed.stepsTs);
       final target = ignoreIfExists ? dbEventsToIgnore : dbEventsToReplace;
-      for (final entry in parsed.usage.entries) {
+      final sortedEntries = parsed.usage.entries.toList()
+        ..sort((a, b) => a.key.compareTo(b.key));
+
+      String? lastConcreteFamily;
+      String? lastConcreteEffort;
+
+      for (final entry in sortedEntries) {
         final stepIdx = entry.key;
         final u = entry.value;
         final ts = u.ts ?? mergedStepsTs[stepIdx] ?? 0.0;
         final rawGen = parsed.genLookup[(u.input, u.output, u.cacheRead)];
         final trModel = trModels[stepIdx.toString()];
 
+        final genUsable =
+            rawGen != null && !ModelNameParser.isUnresolvedOrOrchestrator(rawGen);
+        final trUsable =
+            trModel != null && !ModelNameParser.isUnresolvedOrOrchestrator(trModel);
+
         String family;
         String? effort;
-        if (rawGen != null) {
+        if (genUsable) {
           final (f, e) = ModelNameParser.parse(rawGen);
           family = f;
           effort = e;
-          if (effort == null && trModel != null) {
+          if (effort == null && trUsable) {
             final (_, te) = ModelNameParser.parse(trModel);
             effort = te;
           }
-        } else if (trModel != null) {
+        } else if (trUsable) {
           final (f, e) = ModelNameParser.parse(trModel);
           family = f;
           effort = e;
+        } else if (lastConcreteFamily != null) {
+          family = lastConcreteFamily;
+          effort = lastConcreteEffort;
         } else {
           family = 'Other / system';
           effort = null;
+        }
+
+        if (family != 'Other / system') {
+          lastConcreteFamily = family;
+          lastConcreteEffort = effort;
         }
 
         target.add(
@@ -956,14 +990,23 @@ class AntigravityPlugin implements SourcePlugin {
         );
       }
 
-      // DB steps first (authoritative), then transcript-only steps via INSERT OR IGNORE
-      writer.upsertEventsBatch(finalDbReplace, ignoreIfExists: false);
+      // DB steps first (preserving historical step accounts while crediting new steps to active account),
+      // then transcript-only steps via INSERT OR IGNORE.
+      writer.upsertEventsBatchPreservingAccount(finalDbReplace);
       writer.upsertEventsBatch(finalDbIgnore, ignoreIfExists: true);
       writer.upsertEventsBatch(finalTrEvents, ignoreIfExists: true);
 
       for (final (stepStr, model, effort) in newTrModelUpdates) {
         writer.updateEventModelIfUnknown(id, cid, stepStr, model, effort);
       }
+
+      final hasNewActivity =
+          existingConv != null && lastTs > existingConv.lastTs + 0.5;
+      final activeConvAccountKey = hasNewActivity
+          ? (originMask == 2
+              ? ideStepAccount.accountKey
+              : appStepAccount.accountKey)
+          : convAccount.accountKey;
 
       writer.upsertConv(
         ConvRecord(
@@ -973,12 +1016,13 @@ class AntigravityPlugin implements SourcePlugin {
           workspace: workspace,
           parentId: parentId,
           agentName: agentName,
-          accountKey: convAccount.accountKey,
+          accountKey: activeConvAccountKey,
           originMask: originMask,
           firstTs: firstTs,
           lastTs: lastTs,
         ),
         mergeOriginMask: false,
+        updateAccountKey: hasNewActivity,
       );
 
       if (allTs.isNotEmpty) {
@@ -1146,17 +1190,34 @@ class AntigravityPlugin implements SourcePlugin {
           if (data is! Uint8List || data.isEmpty) continue;
           final (key, display, modelId) = decodeGenMeta(data);
           if (key == null) continue;
-          var label = display ?? modelId;
-          if (display != null && modelId != null) {
-            final (_, effD) = ModelNameParser.parse(display);
-            final (_, effM) = ModelNameParser.parse(modelId);
-            if (effD == null && effM != null) {
-              label = '$display ($effM)';
+          final dispUsable = display != null &&
+              !ModelNameParser.isUnresolvedOrOrchestrator(display);
+          final idUsable = modelId != null &&
+              !ModelNameParser.isUnresolvedOrOrchestrator(modelId);
+          String? label;
+          if (dispUsable) {
+            label = display;
+            if (idUsable) {
+              final (_, effD) = ModelNameParser.parse(display);
+              final (_, effM) = ModelNameParser.parse(modelId);
+              if (effD == null && effM != null) {
+                label = '$display ($effM)';
+              }
             }
+          } else if (idUsable) {
+            label = modelId;
+          } else {
+            label = display ?? modelId;
           }
           if (label != null && label.isNotEmpty) {
+            final existing = genLookup[key];
+            final existingUsable = existing != null &&
+                !ModelNameParser.isUnresolvedOrOrchestrator(existing);
+            final thisUsable =
+                !ModelNameParser.isUnresolvedOrOrchestrator(label);
             if (!genLookup.containsKey(key) ||
-                (display != null && label.contains('('))) {
+                (!existingUsable && thisUsable) ||
+                (dispUsable && label.contains('('))) {
               genLookup[key] = label;
             }
           }
@@ -1359,11 +1420,15 @@ class AntigravityPlugin implements SourcePlugin {
     try {
       for (final entity in d.listSync(followLinks: false)) {
         if (entity is! Directory) continue;
-        final tp = File(
-          p.join(entity.path, '.system_generated', 'logs', 'transcript_full.jsonl'),
-        );
-        if (tp.existsSync()) {
-          out[p.basename(entity.path)] = tp;
+        final logsDir = p.join(entity.path, '.system_generated', 'logs');
+        final fullTp = File(p.join(logsDir, 'transcript_full.jsonl'));
+        if (fullTp.existsSync()) {
+          out[p.basename(entity.path)] = fullTp;
+        } else {
+          final subTp = File(p.join(logsDir, 'transcript.jsonl'));
+          if (subTp.existsSync()) {
+            out[p.basename(entity.path)] = subTp;
+          }
         }
       }
     } catch (_) {}

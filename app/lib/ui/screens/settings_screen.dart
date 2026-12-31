@@ -15,9 +15,14 @@ const String _kRepoUrl = kFlexTRepoUrl;
 /// Apple System Settings-inspired Settings screen with inset-grouped Liquid Glass sections:
 /// Profile, Appearance (Theme & Visual Effects), General, Accounts, Pricing Estimates, and About.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.controller});
+  const SettingsScreen({
+    super.key,
+    required this.controller,
+    this.onBeforeUpdateExit,
+  });
 
   final AppController controller;
+  final Future<void> Function()? onBeforeUpdateExit;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -466,7 +471,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         builder: (_) => UpdateModal(
                                           updater: updater,
                                           onBeforeExit:
-                                              ctrl.prepareForUpdateExit,
+                                              widget.onBeforeUpdateExit ??
+                                                  ctrl.prepareForUpdateExit,
                                         ),
                                       );
                                     }

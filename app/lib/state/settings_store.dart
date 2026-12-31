@@ -123,6 +123,7 @@ class AppSettingsData {
         'onboarding_done': onboardingDone,
         'enabled_sources': enabledSources.toList()..sort(),
         'web_sources_migrated_v3': true,
+        'pricing_migrated_v4': true,
         'include_antigravity_ide': includeAntigravityIde,
         'include_cache': includeCache,
         'private_mode': privateMode,
@@ -144,13 +145,19 @@ class AppSettingsData {
     if (m['web_sources_migrated_v3'] != true) {
       sources.addAll(const {'chatgpt_web', 'claude_web', 'gemini_web'});
     }
+    final pricingMigrated = m['pricing_migrated_v4'] == true;
     final rawRules = m['pricing_rules'];
-    final rules = rawRules is List
+    final rules = (pricingMigrated && rawRules is List)
         ? rawRules
             .whereType<Map>()
             .map((e) => PricingRule.fromJson(Map<String, dynamic>.from(e)))
             .toList()
         : def.pricingRules;
+    final defaultPricing = (pricingMigrated && m['default_pricing'] is Map)
+        ? PricingRule.fromJson(
+            Map<String, dynamic>.from(m['default_pricing'] as Map),
+          )
+        : def.defaultPricing;
     return AppSettingsData(
       profile: m['profile'] is Map
           ? ProfileConfig.fromJson(Map<String, dynamic>.from(m['profile'] as Map))
@@ -166,11 +173,7 @@ class AppSettingsData {
       themeMode: _themeModeFromString(m['theme_mode']),
       effects: LiquidEffectsMode.parse(m['effects']?.toString()),
       pricingRules: rules.isNotEmpty ? rules : def.pricingRules,
-      defaultPricing: m['default_pricing'] is Map
-          ? PricingRule.fromJson(
-              Map<String, dynamic>.from(m['default_pricing'] as Map),
-            )
-          : def.defaultPricing,
+      defaultPricing: defaultPricing,
     );
   }
 }

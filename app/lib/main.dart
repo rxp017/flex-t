@@ -106,6 +106,15 @@ Future<void> main() async {
   } catch (e) {
     debugPrint('[FlexT WebBridge] Failed to start loopback bridge: $e');
   }
+  Future<void> prepareForUpdateExit() async {
+    await Future.wait([
+      if (webBridge != null) webBridge.close().catchError((_) {}),
+      Future<void>.sync(() => syncService.dispose()).catchError((_) {}),
+      trayService.prepareForExit().catchError((_) {}),
+      controller.prepareForUpdateExit().catchError((_) {}),
+    ]).timeout(const Duration(seconds: 2), onTimeout: () => const []);
+  }
+
   trayService.setOnBeforeQuit(() async {
     await webBridge?.close();
     await syncService.pushBeforeQuit();
@@ -116,6 +125,7 @@ Future<void> main() async {
       controller: controller,
       syncService: syncService,
       webBridgeServer: webBridge,
+      onBeforeUpdateExit: prepareForUpdateExit,
     ),
   );
 }
@@ -126,6 +136,7 @@ class FlexApp extends StatelessWidget {
     required this.controller,
     this.syncService,
     this.webBridgeServer,
+    this.onBeforeUpdateExit,
     this.dashboardScrollController,
     this.referenceToday,
   });
@@ -133,6 +144,7 @@ class FlexApp extends StatelessWidget {
   final AppController controller;
   final SyncService? syncService;
   final WebBridgeServer? webBridgeServer;
+  final Future<void> Function()? onBeforeUpdateExit;
   final ScrollController? dashboardScrollController;
   final DateTime? referenceToday;
 
@@ -155,6 +167,7 @@ class FlexApp extends StatelessWidget {
             controller: controller,
             syncService: syncService,
             webBridgeServer: webBridgeServer,
+            onBeforeUpdateExit: onBeforeUpdateExit,
             dashboardScrollController: dashboardScrollController,
             referenceToday: referenceToday,
           ),

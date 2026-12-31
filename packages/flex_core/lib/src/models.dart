@@ -251,68 +251,330 @@ class PricingRule {
       );
 
   static const List<PricingRule> defaults = [
+    // Google Gemini 4 / Antigravity elemental models
     PricingRule(
-      match: 'opus',
-      input: 5.0,
-      cacheRead: 0.5,
-      cacheWrite: 6.25,
-      output: 25.0,
+      match: 'gemini carbon',
+      input: 4.0,
+      cacheRead: 0.20,
+      output: 20.0,
     ),
     PricingRule(
-      match: 'sonnet',
+      match: 'gemini argon',
+      input: 4.0,
+      cacheRead: 0.20,
+      output: 20.0,
+    ),
+    PricingRule(
+      match: 'gemini neon',
       input: 3.0,
-      cacheRead: 0.3,
-      cacheWrite: 3.75,
+      cacheRead: 0.15,
       output: 15.0,
     ),
     PricingRule(
-      match: 'haiku',
-      input: 1.0,
-      cacheRead: 0.1,
-      cacheWrite: 1.25,
-      output: 5.0,
+      match: 'gemini helium',
+      input: 1.50,
+      cacheRead: 0.075,
+      output: 7.50,
+    ),
+    PricingRule(
+      match: 'gemini hydrogen',
+      input: 1.50,
+      cacheRead: 0.075,
+      output: 7.50,
+    ),
+
+    // Google Gemini 3.x / 2.5 API models
+    PricingRule(
+      match: 'gemini 3.8 flash',
+      input: 0.75,
+      cacheRead: 0.075,
+      output: 3.75,
+    ),
+    PricingRule(
+      match: 'gemini 3.1 flash',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 1.50,
+    ),
+    PricingRule(
+      match: 'gemini 2.5 flash-lite',
+      input: 0.10,
+      cacheRead: 0.01,
+      output: 0.40,
+    ),
+    PricingRule(
+      match: 'gemini 2.5 flash lite',
+      input: 0.10,
+      cacheRead: 0.01,
+      output: 0.40,
+    ),
+    PricingRule(
+      match: 'flash-lite',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 1.50,
+    ),
+    PricingRule(
+      match: 'flash lite',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 1.50,
+    ),
+    PricingRule(
+      match: 'gemini 2.5 flash',
+      input: 0.30,
+      cacheRead: 0.03,
+      output: 2.50,
+    ),
+    PricingRule(
+      match: 'gemini 3.1 pro',
+      input: 2.0,
+      cacheRead: 0.20,
+      output: 12.0,
+    ),
+    PricingRule(
+      match: 'gemini 2.5 pro',
+      input: 1.25,
+      cacheRead: 0.125,
+      output: 10.0,
+    ),
+    PricingRule(
+      match: 'flash',
+      input: 0.75,
+      cacheRead: 0.075,
+      output: 3.75,
     ),
     PricingRule(
       match: 'gemini',
       input: 2.0,
-      cacheRead: 0.2,
-      cacheWrite: 0.0,
+      cacheRead: 0.20,
       output: 12.0,
     ),
+
+    // Anthropic Claude 5.x & 4.x models
     PricingRule(
-      match: 'gpt',
-      input: 1.25,
-      cacheRead: 0.125,
-      cacheWrite: 0.0,
+      match: 'opus 5',
+      input: 4.0,
+      cacheRead: 0.20,
+      cacheWrite: 5.0,
+      output: 20.0,
+    ),
+    PricingRule(
+      match: 'opus',
+      input: 5.0,
+      cacheRead: 0.50,
+      cacheWrite: 6.25,
+      output: 25.0,
+    ),
+    PricingRule(
+      match: 'sonnet 5',
+      input: 2.0,
+      cacheRead: 0.10,
+      cacheWrite: 2.50,
       output: 10.0,
     ),
     PricingRule(
-      match: 'codex',
+      match: 'sonnet',
+      input: 3.0,
+      cacheRead: 0.30,
+      cacheWrite: 3.75,
+      output: 15.0,
+    ),
+    PricingRule(
+      match: 'haiku 5',
+      input: 0.10,
+      cacheRead: 0.01,
+      cacheWrite: 0.125,
+      output: 0.50,
+    ),
+    PricingRule(
+      match: 'haiku',
+      input: 1.0,
+      cacheRead: 0.10,
+      cacheWrite: 1.25,
+      output: 5.0,
+    ),
+
+    // OpenAI GPT-6 / GPT-5.6 / GPT-5 / GPT-4.1 / GPT-4o / Codex / o-series
+    PricingRule(
+      match: 'astra',
+      input: 8.0,
+      cacheRead: 0.40,
+      output: 40.0,
+    ),
+    PricingRule(
+      match: 'cyber',
+      input: 12.50,
+      cacheRead: 0.625,
+      output: 75.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.6 sol',
+      input: 4.0,
+      cacheRead: 0.40,
+      output: 20.0,
+    ),
+    PricingRule(
+      match: 'sol',
+      input: 2.0,
+      cacheRead: 0.10,
+      output: 10.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.6 terra',
+      input: 2.0,
+      cacheRead: 0.20,
+      output: 12.0,
+    ),
+    PricingRule(
+      match: 'terra',
+      input: 1.0,
+      cacheRead: 0.05,
+      output: 5.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.6 luna',
+      input: 0.20,
+      cacheRead: 0.02,
+      output: 1.20,
+    ),
+    PricingRule(
+      match: 'luna',
+      input: 0.10,
+      cacheRead: 0.01,
+      output: 0.50,
+    ),
+    PricingRule(
+      match: 'codex auto review',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 2.0,
+    ),
+    PricingRule(
+      match: 'gpt-oss',
+      input: 0.15,
+      cacheRead: 0.075,
+      output: 0.60,
+    ),
+    PricingRule(
+      match: 'gpt-4o mini',
+      input: 0.15,
+      cacheRead: 0.075,
+      output: 0.60,
+    ),
+    PricingRule(
+      match: 'gpt-4o',
+      input: 2.50,
+      cacheRead: 1.25,
+      output: 10.0,
+    ),
+    PricingRule(
+      match: 'gpt-4.1 mini',
+      input: 0.40,
+      cacheRead: 0.10,
+      output: 1.60,
+    ),
+    PricingRule(
+      match: 'gpt-4.1 nano',
+      input: 0.10,
+      cacheRead: 0.025,
+      output: 0.40,
+    ),
+    PricingRule(
+      match: 'gpt-4.1',
+      input: 2.0,
+      cacheRead: 0.50,
+      output: 8.0,
+    ),
+    PricingRule(
+      match: 't mini',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 2.0,
+    ),
+    PricingRule(
+      match: 'voice mini',
+      input: 0.60,
+      cacheRead: 0.06,
+      output: 2.40,
+    ),
+    PricingRule(
+      match: 'nano',
+      input: 0.10,
+      cacheRead: 0.01,
+      output: 0.40,
+    ),
+    PricingRule(
+      match: 'mini',
+      input: 0.25,
+      cacheRead: 0.025,
+      output: 2.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.2',
+      input: 1.75,
+      cacheRead: 0.175,
+      output: 14.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.4',
+      input: 2.50,
+      cacheRead: 0.25,
+      output: 15.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.5',
+      input: 2.50,
+      cacheRead: 0.25,
+      output: 15.0,
+    ),
+    PricingRule(
+      match: 'gpt-5.6',
+      input: 2.50,
+      cacheRead: 0.25,
+      output: 15.0,
+    ),
+    PricingRule(
+      match: 'gpt-6',
+      input: 2.50,
+      cacheRead: 0.25,
+      output: 15.0,
+    ),
+    PricingRule(
+      match: 'gpt-5',
       input: 1.25,
       cacheRead: 0.125,
-      cacheWrite: 0.0,
       output: 10.0,
     ),
     PricingRule(
       match: 'o3',
       input: 2.0,
-      cacheRead: 0.5,
-      cacheWrite: 0.0,
+      cacheRead: 0.50,
       output: 8.0,
     ),
     PricingRule(
       match: 'o4',
-      input: 1.1,
+      input: 1.10,
       cacheRead: 0.275,
-      cacheWrite: 0.0,
-      output: 4.4,
+      output: 4.40,
     ),
     PricingRule(
       match: 'o1',
       input: 15.0,
-      cacheRead: 7.5,
-      cacheWrite: 0.0,
+      cacheRead: 7.50,
       output: 60.0,
+    ),
+    PricingRule(
+      match: 'codex',
+      input: 1.50,
+      cacheRead: 0.15,
+      output: 6.0,
+    ),
+    PricingRule(
+      match: 'gpt',
+      input: 2.0,
+      cacheRead: 0.20,
+      output: 10.0,
     ),
   ];
 
@@ -427,49 +689,137 @@ class ModelNameParser {
     'medium': 'Medium',
     'high': 'High',
     'xhigh': 'XHigh',
+    'extra high': 'XHigh',
+    'extra-high': 'XHigh',
+    'extra_high': 'XHigh',
+    'extra': 'XHigh',
     'max': 'Max',
   };
 
   static final RegExp _parenRe = RegExp(r'^(.*?)\s*\(([^()]+)\)\s*$');
   static final RegExp _digitsRe = RegExp(r'^\d+$');
   static final RegExp _dateSuffixRe = RegExp(r'^20\d{6}$');
+  static final RegExp _gluedEffortRe = RegExp(
+    r'^(.*[a-z])(Extra\s*High|XHigh|Minimal|Medium|High|Low)$',
+  );
+  static final RegExp _doubleMiniRe = RegExp(
+    r'\bMini\s+Mini\b',
+    caseSensitive: false,
+  );
 
   static String? normalizeEffort(String? raw) {
     if (raw == null) return null;
-    final clean = raw.trim().toLowerCase();
+    final clean = raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
     return effortMap[clean];
   }
 
-  /// Normalize display names or model IDs into (family, effort).
+  /// Returns `true` when [raw] is a placeholder, unresolved, or Orchestrator wrapper label.
+  static bool isUnresolvedOrOrchestrator(String? raw) {
+    if (raw == null) return true;
+    final low = raw.trim().toLowerCase();
+    if (low.isEmpty) return true;
+    if (low == 'other / system' ||
+        low == 'inherit' ||
+        low == 'auto' ||
+        low == 'default' ||
+        low == '<synthetic>') {
+      return true;
+    }
+    if (low.startsWith('model_placeholder')) return true;
+    if (low.contains('orchestrator')) return true;
+    return false;
+  }
+
+  static String _canonicalizeFamily(String rawFamily) {
+    var f = rawFamily.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (f.isEmpty) return 'Other / system';
+    f = f.replaceAll(_doubleMiniRe, 'Mini');
+
+    final low = f.toLowerCase();
+    if (low == 'gemini 4 neon' || low == 'gemini neon') return 'Gemini Neon';
+    if (low == 'gemini 4 carbon' || low == 'gemini carbon') {
+      return 'Gemini Carbon';
+    }
+    if (low == 'gemini 4 helium' ||
+        low == 'gemini helium' ||
+        low == 'geminihelium') {
+      return 'Gemini Helium';
+    }
+    if (low == 'gemini 4 hydrogen' ||
+        low == 'gemini 4 hydrogen tiered' ||
+        low == 'gemini hydrogen' ||
+        low == 'gemini hydrogen tiered') {
+      return 'Gemini Hydrogen';
+    }
+    if (low == 'gemini 4 argon' || low == 'gemini argon') return 'Gemini Argon';
+    if (low == 'gemini pro default') return 'Gemini 3.1 Pro';
+    if (low == 'gemini 3.8 flash n') return 'Gemini 3.8 Flash';
+    if (low == 'bidi mini') return 'ChatGPT Voice Mini';
+    if (low == 'bidi') return 'ChatGPT Voice';
+    if (low == 'other / system' ||
+        low == 'inherit' ||
+        low == 'auto' ||
+        low == 'default' ||
+        low == '<synthetic>' ||
+        low.startsWith('model_placeholder')) {
+      return 'Other / system';
+    }
+    return f;
+  }
+
+  /// Normalize display names or model IDs into (canonicalFamily, effort).
   ///
   /// Examples:
-  /// - "Gemini 4 Carbon (High)" -> ("Gemini 4 Carbon", "High")
+  /// - "Gemini 4 Carbon (High)" -> ("Gemini Carbon", "High")
   /// - "claude-opus-5-5-high" -> ("Claude Opus 5.5", "High")
-  /// - "gemini-4-neon-xhigh" -> ("Gemini 4 Neon", "XHigh")
-  /// - "gemini-4-hydrogen-tiered-high" -> ("Gemini 4 Hydrogen Tiered", "High")
+  /// - "gemini-4-neon-xhigh" -> ("Gemini Neon", "XHigh")
+  /// - "Gemini Helium (Extra High)" -> ("Gemini Helium", "XHigh")
+  /// - "Gemini NeonHigh" -> ("Gemini Neon", "High")
+  /// - "gemini-4-hydrogen-tiered-high" -> ("Gemini Hydrogen", "High")
   /// - "gpt-6.1-sol" -> ("GPT-6.1 Sol", null)
   /// - "claude-sonnet-4-5-20250929" -> ("Claude Sonnet 4.5", null)
   static (String, String?) parse(String? rawInput) {
     if (rawInput == null) return ('Other / system', null);
-    final raw = rawInput.trim();
+    var raw = rawInput.trim();
     if (raw.isEmpty) return ('Other / system', null);
+
+    final lowRaw = raw.toLowerCase();
+    if (lowRaw == 'inherit' ||
+        lowRaw == 'auto' ||
+        lowRaw == 'default' ||
+        lowRaw == '<synthetic>' ||
+        lowRaw.startsWith('model_placeholder')) {
+      return ('Other / system', null);
+    }
+
+    // Separate glued trailing effort tokens (e.g. "Gemini NeonHigh" -> "Gemini Neon", "High")
+    String? gluedEffort;
+    final gluedMatch = _gluedEffortRe.firstMatch(raw);
+    if (gluedMatch != null) {
+      final base = gluedMatch.group(1)!.trim();
+      final eff = normalizeEffort(gluedMatch.group(2));
+      if (eff != null && base.length >= 4) {
+        raw = base;
+        gluedEffort = eff;
+      }
+    }
 
     final parenMatch = _parenRe.firstMatch(raw);
     if (parenMatch != null) {
       final base = parenMatch.group(1)!.trim();
       final paren = parenMatch.group(2)!.trim();
-      final eff = effortMap[paren.toLowerCase()];
+      final eff = normalizeEffort(paren);
       if (eff != null && base.isNotEmpty) {
         if (!base.contains(' ') && base.contains('-')) {
           final (fam, _) = parse(base);
-          return (fam, eff);
+          return (_canonicalizeFamily(fam), eff);
         }
-        return (base, eff);
+        return (_canonicalizeFamily(base), eff);
       }
     }
 
     if (raw.contains(' ')) {
-      return (raw, null);
+      return (_canonicalizeFamily(raw), gluedEffort);
     }
 
     final parts = raw.split('-').where((p) => p.isNotEmpty).toList();
@@ -480,7 +830,7 @@ class ModelNameParser {
       parts.removeLast();
     }
 
-    String? effort;
+    String? effort = gluedEffort;
     if (parts.length > 1 && effortMap.containsKey(parts.last.toLowerCase())) {
       effort = effortMap[parts.removeLast().toLowerCase()];
     }
@@ -491,7 +841,7 @@ class ModelNameParser {
       final base = parts.first.toLowerCase();
       final tail = parts.sublist(1).map(_titleWord).join(' ');
       final family = tail.isEmpty ? 'OpenAI $base' : 'OpenAI $base $tail';
-      return (family, effort);
+      return (_canonicalizeFamily(family), effort);
     }
 
     // Special readable formatting for GPT models (gpt-6.1-sol -> GPT-6.1 Sol, gpt-4o -> GPT-4o)
@@ -508,7 +858,7 @@ class ModelNameParser {
       }
       final tail = rest.sublist(tailStart).map(_titleWord).join(' ');
       final family = tail.isEmpty ? 'GPT-$version' : 'GPT-$version $tail';
-      return (family, effort);
+      return (_canonicalizeFamily(family), effort);
     }
 
     final tokens = <String>[];
@@ -528,7 +878,7 @@ class ModelNameParser {
     }
 
     final family = tokens.join(' ').trim();
-    return (family.isEmpty ? 'Other / system' : family, effort);
+    return (_canonicalizeFamily(family), effort);
   }
 
   static String _titleWord(String w) {

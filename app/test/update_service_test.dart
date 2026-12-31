@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flex_t/demo/demo_data.dart';
 import 'package:flex_t/main.dart';
 import 'package:flex_t/state/app_controller.dart';
@@ -9,6 +10,7 @@ import 'package:flex_t/viewer/viewer_controller.dart';
 import 'package:flex_t/viewer/viewer_shell.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   group('UpdateService version comparison & GitHub Release checks', () {
@@ -136,6 +138,61 @@ void main() {
         found.androidApkUrl,
         '$base/rxp017/flex-t/releases/download/v0.4.0/FlexT-android.apk',
       );
+    });
+
+    test('extractZipSafe and Windows robocopy portable updater script replace root and nested files cleanly', () async {
+      final tmp = Directory.systemTemp.createTempSync('flext_updater_e2e_');
+      addTearDown(() {
+        try {
+          tmp.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
+      final appDir = Directory(p.join(tmp.path, 'app'))..createSync(recursive: true);
+      final oldNested = File(p.join(appDir.path, 'data', 'flutter_assets', 'version.txt'));
+      oldNested.parent.createSync(recursive: true);
+      oldNested.writeAsStringSync('0.3.0');
+      File(p.join(appDir.path, 'FlexT.exe')).writeAsStringSync('OLD_BIN');
+
+      // Build a real ZIP containing FlexT/ root + nested asset + path-traversal entry (must be ignored!)
+      final archive = Archive()
+        ..addFile(ArchiveFile.string('FlexT/FlexT.exe', 'NEW_BIN_0_4_0'))
+        ..addFile(ArchiveFile.string('FlexT/data/flutter_assets/version.txt', '0.4.0'))
+        ..addFile(ArchiveFile.string('../evil.txt', 'SHOULD_NOT_ESCAPE'));
+      final zipBytes = ZipEncoder().encode(archive);
+      final stageDir = Directory(p.join(tmp.path, 'stage'))..createSync(recursive: true);
+      final zipFile = File(p.join(stageDir.path, 'FlexT-windows-x64.zip'))
+        ..writeAsBytesSync(zipBytes);
+      final extractedDir = Directory(p.join(stageDir.path, 'extracted'));
+
+      await UpdateService.extractZipSafe(zipFile.path, extractedDir.path);
+      expect(File(p.join(extractedDir.path, 'FlexT', 'FlexT.exe')).readAsStringSync(), 'NEW_BIN_0_4_0');
+      expect(File(p.join(stageDir.path, 'evil.txt')).existsSync(), isFalse);
+
+      if (Platform.isWindows) {
+        final logFile = p.join(tmp.path, 'update.log');
+        final scriptFile = File(p.join(tmp.path, 'apply_test.cmd'));
+        scriptFile.writeAsStringSync(
+          UpdateService.buildWindowsPortableUpdateCmd(
+            appPid: 999999, // non-existent PID -> proceeds straight to robocopy
+            sourceDir: p.join(extractedDir.path, 'FlexT'),
+            appDir: appDir.path,
+            targetExe: p.join(appDir.path, 'FlexT.exe'),
+            stageDir: stageDir.path,
+            logFile: logFile,
+          ),
+        );
+
+        final res = await Process.run(
+          'cmd.exe',
+          ['/d', '/c', scriptFile.path],
+          environment: {'FLEXT_SKIP_RELAUNCH': '1'},
+        );
+        expect(res.exitCode, 0, reason: 'cmd exited ${res.exitCode}: ${res.stderr}');
+        expect(File(p.join(appDir.path, 'FlexT.exe')).readAsStringSync(), 'NEW_BIN_0_4_0');
+        expect(oldNested.readAsStringSync(), '0.4.0');
+        expect(File(logFile).existsSync(), isTrue);
+      }
     });
   });
 

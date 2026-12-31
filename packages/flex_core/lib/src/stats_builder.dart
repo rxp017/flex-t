@@ -572,12 +572,25 @@ class StatsBuilder {
           return cb.lastTs.compareTo(ca.lastTs);
         });
         var sum = mc.tokens;
+        var costSum = mc.costUsd;
+        final mergedModels = <String>[...mc.models];
         for (final chId in mc.children) {
-          sum += rawChats[(mc.source, chId)]!.tokens;
+          final ch = rawChats[(mc.source, chId)]!;
+          sum += ch.tokens;
+          costSum += ch.costUsd;
+          for (final m in ch.models) {
+            if (!mergedModels.contains(m)) {
+              mergedModels.add(m);
+            }
+          }
         }
         mc.tokensTotal = sum;
+        mc.costUsdTotal = roundTo(costSum, 4);
+        mc.modelsTotal = mergedModels;
       } else {
         mc.tokensTotal = mc.tokens;
+        mc.costUsdTotal = mc.costUsd;
+        mc.modelsTotal = mc.models;
       }
     }
 
@@ -1044,6 +1057,8 @@ class _MutableChat {
   String parentId = '';
   bool isSubagent = false;
   int tokensTotal = 0;
+  double costUsdTotal = 0.0;
+  List<String> modelsTotal = const [];
   final List<String> children = [];
 
   ChatSummary toSummary() => ChatSummary(
@@ -1063,8 +1078,8 @@ class _MutableChat {
         tokensNoCache: tokensNoCache,
         tokensTotal: tokensTotal,
         calls: calls,
-        models: models,
-        costUsd: costUsd,
+        models: modelsTotal.isNotEmpty ? modelsTotal : models,
+        costUsd: costUsdTotal > 0 ? costUsdTotal : costUsd,
         children: List<String>.from(children),
       );
 }

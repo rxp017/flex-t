@@ -31,21 +31,27 @@ android {
 
     signingConfigs {
         create("release") {
-            val storePath = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (!storePath.isNullOrBlank() && file(storePath).exists()) {
-                storeFile = file(storePath)
+            val envPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            val communityFile = file("flext-community.jks")
+            if (!envPath.isNullOrBlank() && file(envPath).exists()) {
+                storeFile = file(envPath)
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            } else if (communityFile.exists()) {
+                storeFile = communityFile
+                storePassword = "flextossrelease"
+                keyAlias = "flext"
+                keyPassword = "flextossrelease"
             }
         }
     }
 
     buildTypes {
         release {
-            val storePath = System.getenv("ANDROID_KEYSTORE_PATH")
-            signingConfig = if (!storePath.isNullOrBlank() && file(storePath).exists()) {
-                signingConfigs.getByName("release")
+            val releaseCfg = signingConfigs.getByName("release")
+            signingConfig = if (releaseCfg.storeFile != null && releaseCfg.storeFile!!.exists()) {
+                releaseCfg
             } else {
                 signingConfigs.getByName("debug")
             }

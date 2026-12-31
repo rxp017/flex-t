@@ -1,17 +1,114 @@
-import { normalizeGeminiConversation } from './parsers/gemini_parser.mjs';
+import {
+  normalizeGeminiConversation,
+  parseBatchExecuteEnvelope,
+  parseGeminiListResponse,
+  parseGeminiRpcConversation,
+} from './parsers/gemini_parser.mjs';
+import { runPool, bgSleep, openKeepAlivePort } from './sync_pool.mjs';
 
 const PROVIDER = 'gemini_web';
+const FETCH_CONCURRENCY = 6;
+const FLUSH_BATCH_SIZE = 15;
+
 let syncRunning = false;
 let syncPaused = false;
 let liveWatchInstalled = false;
 let liveDebounceTimer = null;
+let cachedRpcParams = null;
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+function extractRpcParamsFromHtml(html) {
+  if (typeof html !== 'string' || !html) return null;
+  const atMatch = html.match(/"SNlM0e":"([^"]+)"/);
+  if (!atMatch) return null;
+  const blMatch = html.match(/"cfb2h":"([^"]+)"/);
+  const emailMatch = html.match(/"oPEP7c":"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"/);
+  return {
+    at: atMatch[1],
+    bl: blMatch ? blMatch[1] : '',
+    email: emailMatch ? emailMatch[1].toLowerCase() : '',
+  };
 }
 
-function detectGeminiAccount() {
-  // 1. Google Account button aria-label: "Google Account: Name (user@example.com)"
+async function resolveRpcParams(forceRefresh = false) {
+  if (cachedRpcParams && !forceRefresh) return cachedRpcParams;
+
+  // 1. Read inline WIZ_global_data script directly from DOM (zero network!)
+  try {
+    const gdScript = document.querySelector('script[data-id="_gd"]')?.textContent || '';
+    const fromScript = extractRpcParamsFromHtml(gdScript);
+    if (fromScript) {
+      cachedRpcParams = fromScript;
+      return cachedRpcParams;
+    }
+    const fromDoc = extractRpcParamsFromHtml(document.documentElement?.innerHTML || '');
+    if (fromDoc) {
+      cachedRpcParams = fromDoc;
+      return cachedRpcParams;
+    }
+  } catch {}
+
+  // 2. Fetch `/app` HTML with credentials to obtain fresh SNlM0e & cfb2h
+  try {
+    const resp = await fetch('/app', { credentials: 'include', cache: 'no-store' });
+    if (resp.ok) {
+      const html = await resp.text();
+      const fromFetch = extractRpcParamsFromHtml(html);
+      if (fromFetch) {
+        cachedRpcParams = fromFetch;
+        return cachedRpcParams;
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+async function callBatchExecute(rpcId, innerPayload, params, attempt = 0) {
+  const reqId = Math.floor(100000 + Math.random() * 899999);
+  const qs = new URLSearchParams({
+    rpcids: rpcId,
+    'source-path': '/app',
+    hl: 'en',
+    rt: 'c',
+    _reqid: String(reqId),
+  });
+  if (params.bl) qs.set('bl', params.bl);
+
+  const fReq = JSON.stringify([[[rpcId, JSON.stringify(innerPayload), null, 'generic']]]);
+  const body = new URLSearchParams({
+    'f.req': fReq,
+    at: params.at,
+  });
+
+  const resp = await fetch(`/_/BardChatUi/data/batchexecute?${qs.toString()}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+    },
+    body: body.toString(),
+  });
+
+  if ((resp.status === 429 || resp.status >= 500) && attempt < 4) {
+    const delayMs = Math.max(1200, (attempt + 1) * 1800);
+    await bgSleep(delayMs);
+    return callBatchExecute(rpcId, innerPayload, params, attempt + 1);
+  }
+  if ((resp.status === 400 || resp.status === 401 || resp.status === 403) && attempt === 0) {
+    const refreshed = await resolveRpcParams(true);
+    if (refreshed) {
+      return callBatchExecute(rpcId, innerPayload, refreshed, 1);
+    }
+  }
+  if (!resp.ok) return null;
+  const rawText = await resp.text();
+  return parseBatchExecuteEnvelope(rawText, rpcId);
+}
+
+function detectGeminiAccount(rpcParams = null) {
+  if (rpcParams?.email) {
+    return { key: rpcParams.email, label: rpcParams.email, email: rpcParams.email };
+  }
   const accBtn = document.querySelector(
     'a[aria-label*="Google Account:" i], button[aria-label*="Google Account:" i]',
   );
@@ -21,7 +118,6 @@ function detectGeminiAccount() {
     const email = emMatch[0].toLowerCase();
     return { key: email, label: email, email };
   }
-  // 2. Check inline account text if visible
   const hasSignInLink = Boolean(
     document.querySelector(
       'a[href*="accounts.google.com/ServiceLogin"], a[aria-label="Sign in"]',
@@ -29,20 +125,20 @@ function detectGeminiAccount() {
   );
   if (hasSignInLink) return null;
 
-  // Check if Gemini chat UI is loaded (sidebar / prompt box)
   const hasPromptBox = Boolean(
     document.querySelector(
       'rich-textarea, [contenteditable="true"][aria-label*="prompt" i], [data-test-id="all-conversations"], conversations-list',
     ),
   );
-  if (hasPromptBox) {
+  if (hasPromptBox || rpcParams?.at) {
     return { key: 'gemini-signed-in', label: 'Gemini Account', email: '' };
   }
   return null;
 }
 
 async function checkAuthState() {
-  const account = detectGeminiAccount();
+  const rpcParams = await resolveRpcParams(false);
+  const account = detectGeminiAccount(rpcParams);
   if (account) {
     return { signedIn: true, account };
   }
@@ -58,187 +154,28 @@ function getActiveConvId() {
   return m ? m[1] : null;
 }
 
-function findSidebarScroller() {
-  const candidates = [
-    document.querySelector('infinite-scroller[data-test-id="all-conversations"]'),
-    document.querySelector('[data-test-id="all-conversations"]'),
-    document.querySelector('conversations-list'),
-    document.querySelector('side-navigation-content'),
-    document.querySelector('nav'),
-  ].filter(Boolean);
-
-  for (const el of candidates) {
-    if (el.scrollHeight > el.clientHeight + 20) return el;
-    let cur = el.parentElement;
-    while (cur && cur !== document.body) {
-      const style = window.getComputedStyle(cur);
-      if (
-        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-        cur.scrollHeight > cur.clientHeight + 20
-      ) {
-        return cur;
-      }
-      cur = cur.parentElement;
-    }
-  }
-  return candidates[0] || null;
-}
-
-function ensureSidebarExpanded() {
-  const listVisible = Boolean(
-    document.querySelector('a[href*="/app/"], [data-test-id="conversation"]'),
-  );
-  if (listVisible) return;
-  const menuBtn = document.querySelector(
-    'button[aria-label*="Main menu" i], button[data-test-id="side-nav-menu-button"]',
-  );
-  if (menuBtn) menuBtn.click();
-}
-
-function collectSidebarConversationLinks() {
-  const map = new Map();
-  const links = document.querySelectorAll('a[href*="/app/"]');
-  for (const a of links) {
-    const href = a.getAttribute('href') || '';
-    const m = href.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
-    if (!m) continue;
-    const id = m[1];
-    const title = (a.textContent || '').replace(/\s+/g, ' ').trim();
-    map.set(id, { id, title, element: a });
-  }
-  return map;
-}
-
 /**
- * Automatically scrolls Gemini's lazy-loaded sidebar and clicks "Show more"
- * until ALL historical chats have been discovered.
+ * Joins element text pieces with spaces so nested badge spans ("Gemini Neon" + "High")
+ * never concatenate into mangled strings like "Gemini NeonHigh".
  */
-async function discoverAllSidebarConversations() {
-  ensureSidebarExpanded();
-  await sleep(600);
-
-  const discovered = new Map();
-  let stableRounds = 0;
-
-  for (let round = 0; round < 150 && stableRounds < 4 && !syncPaused; round++) {
-    const prevCount = discovered.size;
-
-    // Click any "Show more" / "More" expansion button in the sidebar
-    const buttons = document.querySelectorAll('nav button, side-navigation-content button, conversations-list button');
-    for (const btn of buttons) {
-      const txt = (btn.textContent || '').trim().toLowerCase();
-      if (txt === 'show more' || txt === 'more' || txt === 'load more') {
-        try {
-          btn.click();
-        } catch {}
-      }
-    }
-
-    const cur = collectSidebarConversationLinks();
-    for (const [id, info] of cur.entries()) {
-      if (!discovered.has(id) || (!discovered.get(id).title && info.title)) {
-        discovered.set(id, info);
-      }
-    }
-
-    if (discovered.size === prevCount) {
-      stableRounds++;
-    } else {
-      stableRounds = 0;
-    }
-
-    const scroller = findSidebarScroller();
-    if (scroller) {
-      scroller.scrollTop = scroller.scrollHeight;
-    }
-
-    chrome.runtime.sendMessage({
-      type: 'SYNC_PROGRESS',
-      provider: PROVIDER,
-      phase: 'discovering',
-      done: discovered.size,
-      total: discovered.size,
-      detail: `Loading Gemini sidebar history (${discovered.size} chats found)...`,
-    });
-
-    await sleep(450);
+function cleanElementTextWithSpaces(el) {
+  if (!el) return '';
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const parts = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    const t = (node.nodeValue || '').trim();
+    if (t) parts.push(t);
   }
-
-  return Array.from(discovered.values());
-}
-
-function findChatThreadScroller() {
-  const candidates = [
-    document.querySelector('infinite-scroller.chat-history'),
-    document.querySelector('[data-test-id="chat-history-container"]'),
-    document.querySelector('chat-window-content infinite-scroller'),
-    document.querySelector('main infinite-scroller'),
-    document.querySelector('main'),
-  ].filter(Boolean);
-
-  for (const el of candidates) {
-    if (el.scrollHeight > el.clientHeight + 20) return el;
-  }
-  return candidates[0] || document.scrollingElement;
-}
-
-function countRenderedTurns() {
-  const userNodes = document.querySelectorAll(
-    'user-query, [data-test-id="user-query"], .query-text',
-  );
-  const modelNodes = document.querySelectorAll(
-    'model-response, [data-test-id="model-response"], response-container',
-  );
-  return Math.max(userNodes.length, modelNodes.length);
-}
-
-/**
- * Reverse-scrolls the active Gemini conversation all the way to the top until
- * lazy-loaded older turns stop mounting, ensuring 100% of a long single chat is loaded.
- */
-async function hydrateEntireOpenChat() {
-  await sleep(600);
-  const scroller = findChatThreadScroller();
-  if (!scroller) return;
-
-  let stable = 0;
-  let lastTurns = 0;
-  let lastHeight = 0;
-
-  for (let i = 0; i < 45 && stable < 3 && !syncPaused; i++) {
-    scroller.scrollTop = 0;
-    await sleep(420);
-    const curTurns = countRenderedTurns();
-    const curHeight = scroller.scrollHeight;
-    if (curTurns === lastTurns && Math.abs(curHeight - lastHeight) < 40) {
-      stable++;
-    } else {
-      stable = 0;
-      lastTurns = curTurns;
-      lastHeight = curHeight;
-    }
-  }
-
-  // Safely expand any collapsed "Show thinking" toggles (read-only UI toggles)
-  const thoughtToggles = document.querySelectorAll(
-    'model-thoughts button[aria-expanded="false"], button[aria-label*="Show thinking" i]',
-  );
-  for (const btn of thoughtToggles) {
-    try {
-      btn.click();
-    } catch {}
-  }
-  if (thoughtToggles.length > 0) {
-    await sleep(300);
-  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
 function detectActiveGeminiModel() {
   const badge = document.querySelector(
     '[data-test-id="bard-mode-menu-button"], button[aria-label*="model" i], .logo-pill-label-container',
   );
-  const txt = (badge?.textContent || '').replace(/\s+/g, ' ').trim();
-  if (txt && txt.length <= 40) return txt;
+  const txt = cleanElementTextWithSpaces(badge);
+  if (txt && txt.length <= 42) return txt;
   return 'Gemini 2.5 Pro';
 }
 
@@ -327,7 +264,6 @@ function extractOpenChatData(convId, fallbackTitle = '') {
 
     let assistantText = '';
     if (mEl) {
-      // Clone to exclude thinking drawer text from visible assistantText so thinking isn't double-counted
       const clone = mEl.cloneNode(true);
       clone
         .querySelectorAll('model-thoughts, [data-test-id*="thought"], .thoughts-content')
@@ -364,24 +300,70 @@ function extractOpenChatData(convId, fallbackTitle = '') {
   };
 }
 
-async function waitForConvNavigation(targetId, timeoutMs = 8000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (getActiveConvId() === targetId && countRenderedTurns() > 0) {
-      return true;
+/**
+ * Primary fast engine: discovers 100% of Gemini chats via `MaZiqc` RPC and fetches
+ * full histories + real timestamps in parallel (`CONCURRENCY = 6`) via `hNvQHb` RPC.
+ * Zero DOM scrolling, zero missed virtualized sidebar chats!
+ */
+async function enumerateGeminiChatsRpc(params, keepAlive) {
+  const byId = new Map();
+  let cursor = null;
+  const seenCursors = new Set();
+
+  for (let page = 0; page < 100 && !syncPaused; page++) {
+    const inner = await callBatchExecute('MaZiqc', [100, cursor, [0, null, 1]], params);
+    if (!inner) break;
+    const { conversations, nextCursor } = parseGeminiListResponse(inner);
+    if (conversations.length === 0) break;
+
+    let addedInPage = 0;
+    for (const c of conversations) {
+      if (!byId.has(c.id)) {
+        addedInPage++;
+        byId.set(c.id, c);
+      } else if (c.updatedAt > byId.get(c.id).updatedAt) {
+        byId.get(c.id).updatedAt = c.updatedAt;
+      }
     }
-    await sleep(250);
+
+    keepAlive?.ping(byId.size, byId.size);
+    chrome.runtime.sendMessage({
+      type: 'SYNC_PROGRESS',
+      provider: PROVIDER,
+      phase: 'discovering',
+      done: byId.size,
+      total: byId.size,
+      detail: `Discovered ${byId.size} Gemini chats via fast RPC...`,
+    });
+
+    if (addedInPage === 0 || !nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
   }
-  return getActiveConvId() === targetId;
+
+  return Array.from(byId.values());
+}
+
+async function fetchSingleGeminiChatRpc(meta, params, account) {
+  const rawId = meta.rawId || `c_${String(meta.id).replace(/^c_/, '')}`;
+  const inner = await callBatchExecute(
+    'hNvQHb',
+    [rawId, 500, null, 1, [0], [4], null, 1],
+    params,
+  );
+  if (!inner) return null;
+  return parseGeminiRpcConversation(inner, meta, account);
 }
 
 async function runFullHistorySync(watermarks = {}) {
   if (syncRunning) return;
   syncRunning = true;
   syncPaused = false;
+  const keepAlive = openKeepAlivePort(PROVIDER);
 
   try {
-    const account = detectGeminiAccount();
+    const rpcParams = await resolveRpcParams(false);
+    const account = detectGeminiAccount(rpcParams);
     if (!account) {
       chrome.runtime.sendMessage({
         type: 'PROVIDER_AUTH_STATE',
@@ -398,69 +380,135 @@ async function runFullHistorySync(watermarks = {}) {
       account,
     });
 
-    const allLinks = await discoverAllSidebarConversations();
-    const activeId = getActiveConvId();
-    if (activeId && !allLinks.some((c) => c.id === activeId)) {
-      allLinks.unshift({ id: activeId, title: '', element: null });
-    }
-
-    const toHydrate = allLinks.filter((c) => !watermarks[c.id]);
-    const alreadySynced = allLinks.length - toHydrate.length;
-
     chrome.runtime.sendMessage({
       type: 'SYNC_PROGRESS',
       provider: PROVIDER,
-      phase: 'indexing',
-      done: alreadySynced,
-      total: allLinks.length,
-      detail:
-        toHydrate.length === 0
-          ? `All ${allLinks.length} Gemini chats are synced`
-          : `Hydrating ${toHydrate.length} Gemini chats (${allLinks.length} total)...`,
+      phase: 'discovering',
+      done: 0,
+      total: 0,
+      detail: 'Loading complete Gemini conversation history...',
     });
 
-    let processed = 0;
-    for (const item of toHydrate) {
-      if (syncPaused) break;
+    let allConvs = rpcParams ? await enumerateGeminiChatsRpc(rpcParams, keepAlive) : [];
 
-      // Navigate via SPA sidebar link click (fast, no reload!)
-      if (getActiveConvId() !== item.id) {
-        const liveLink =
-          document.querySelector(`a[href*="/app/${item.id}"]`) || item.element;
-        if (liveLink && document.contains(liveLink)) {
-          liveLink.click();
-          await waitForConvNavigation(item.id, 7000);
-        } else {
-          // Skip chats not clickable in SPA without forcing a full page reload that aborts script
-          processed++;
-          continue;
-        }
-      }
+    // Ensure currently open chat is always included
+    const activeId = getActiveConvId();
+    if (activeId && !allConvs.some((c) => c.id === activeId)) {
+      allConvs.unshift({
+        id: activeId,
+        rawId: `c_${activeId}`,
+        title: '',
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+    }
 
-      await hydrateEntireOpenChat();
-      const rawData = extractOpenChatData(item.id, item.title);
-      const normalized = normalizeGeminiConversation(rawData, account);
+    if (allConvs.length > 0 && rpcParams) {
+      const toFetch = allConvs.filter((c) => {
+        const prev = Number(watermarks[c.id] || 0);
+        return prev <= 0 || (c.updatedAt > 0 && c.updatedAt > prev + 1);
+      });
 
-      if (normalized && normalized.turns.length > 0) {
-        await sendBatchToBackground([normalized], account);
-      }
+      const total = toFetch.length;
+      const alreadySynced = allConvs.length - total;
 
-      processed++;
       chrome.runtime.sendMessage({
         type: 'SYNC_PROGRESS',
         provider: PROVIDER,
         phase: 'indexing',
-        done: alreadySynced + processed,
-        total: allLinks.length,
-        detail: item.title || `Chat ${processed}/${toHydrate.length}`,
+        done: alreadySynced,
+        total: allConvs.length,
+        detail:
+          total === 0
+            ? `All ${allConvs.length} Gemini chats are up to date`
+            : `Fast parallel sync: ${total} new/updated chats (${allConvs.length} total)...`,
       });
-      await sleep(350);
+
+      const pendingBatch = [];
+      const pendingEmpty = [];
+      let processed = 0;
+      let newlyCounted = 0;
+      let emptySkipped = 0;
+      let flushing = Promise.resolve();
+
+      function enqueueFlush(force = false) {
+        if (!force && pendingBatch.length < FLUSH_BATCH_SIZE && pendingEmpty.length < 30) {
+          return;
+        }
+        const convsSlice = pendingBatch.splice(0, pendingBatch.length);
+        const emptySlice = pendingEmpty.splice(0, pendingEmpty.length);
+        if (convsSlice.length === 0 && emptySlice.length === 0) return;
+
+        flushing = flushing.then(() =>
+          sendBatchToBackground(convsSlice, account, emptySlice),
+        );
+      }
+
+      await runPool(
+        toFetch,
+        FETCH_CONCURRENCY,
+        async (item) => {
+          let normalized = await fetchSingleGeminiChatRpc(item, rpcParams, account);
+          if ((!normalized || normalized.turns.length === 0) && getActiveConvId() === item.id) {
+            normalized = normalizeGeminiConversation(
+              extractOpenChatData(item.id, item.title),
+              account,
+            );
+          }
+
+          if (normalized && normalized.turns.length > 0) {
+            pendingBatch.push(normalized);
+            newlyCounted++;
+          } else {
+            pendingEmpty.push({ id: item.id, updatedAt: item.updatedAt });
+            emptySkipped++;
+          }
+          processed++;
+
+          if (processed % 6 === 0 || processed === total) {
+            enqueueFlush(false);
+            keepAlive.ping(alreadySynced + processed, allConvs.length);
+            chrome.runtime.sendMessage({
+              type: 'SYNC_PROGRESS',
+              provider: PROVIDER,
+              phase: 'indexing',
+              done: alreadySynced + processed,
+              total: allConvs.length,
+              detail: `${alreadySynced + processed}/${allConvs.length} · ${item.title || 'Syncing...'}`,
+            });
+          }
+        },
+        () => syncPaused,
+      );
+
+      enqueueFlush(true);
+      await flushing;
+
+      chrome.runtime.sendMessage({
+        type: 'SYNC_COMPLETE',
+        provider: PROVIDER,
+        totalChats: allConvs.length,
+        countedChats: alreadySynced + newlyCounted,
+        emptySkipped,
+        account,
+      });
+      return;
     }
 
+    // Fallback: if Google changes RPC format, extract currently open chat cleanly
+    let fallbackCounted = 0;
+    if (activeId) {
+      const rawData = extractOpenChatData(activeId);
+      const normalized = normalizeGeminiConversation(rawData, account);
+      if (normalized && normalized.turns.length > 0) {
+        await sendBatchToBackground([normalized], account);
+        fallbackCounted = 1;
+      }
+    }
     chrome.runtime.sendMessage({
       type: 'SYNC_COMPLETE',
       provider: PROVIDER,
-      totalChats: allLinks.length,
+      totalChats: fallbackCounted,
+      countedChats: fallbackCounted,
       account,
     });
   } catch (err) {
@@ -470,11 +518,12 @@ async function runFullHistorySync(watermarks = {}) {
       message: String(err?.message || err),
     });
   } finally {
+    keepAlive.close();
     syncRunning = false;
   }
 }
 
-function sendBatchToBackground(conversations, account) {
+function sendBatchToBackground(conversations, account, emptyConvIds = []) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(
       {
@@ -482,6 +531,7 @@ function sendBatchToBackground(conversations, account) {
         provider: PROVIDER,
         account,
         conversations,
+        emptyConvIds,
       },
       () => resolve(),
     );
@@ -504,14 +554,25 @@ function installLiveWatcher() {
         scheduleSync();
         return;
       }
-      const account = detectGeminiAccount();
+      const rpcParams = await resolveRpcParams(false);
+      const account = detectGeminiAccount(rpcParams);
       if (!account) return;
-      const rawData = extractOpenChatData(cid);
-      const normalized = normalizeGeminiConversation(rawData, account);
+
+      // Prefer fast RPC fetch for complete turns + exact timestamps, fallback to DOM
+      let normalized = rpcParams
+        ? await fetchSingleGeminiChatRpc(
+            { id: cid, rawId: `c_${cid}`, model: detectActiveGeminiModel() },
+            rpcParams,
+            account,
+          )
+        : null;
+      if (!normalized || normalized.turns.length === 0) {
+        normalized = normalizeGeminiConversation(extractOpenChatData(cid), account);
+      }
       if (normalized && normalized.turns.length > 0) {
         await sendBatchToBackground([normalized], account);
       }
-    }, 2000);
+    }, 1800);
   };
 
   const obs = new MutationObserver(() => {

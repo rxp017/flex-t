@@ -337,7 +337,7 @@ class UpdateModal extends StatelessWidget {
               if (isAndroid) ...[
                 const SizedBox(height: 12),
                 Text(
-                  'Android opens the system installer once downloaded. If upgrading from v0.1.0 shows a signature conflict, uninstall v0.1.0 once first.',
+                  'Android opens the system installer automatically once downloaded. All releases from v0.4.0+ share a permanent signing key for seamless 1-tap upgrades.',
                   style: LiquidType.style(
                     size: 11.5,
                     color: palette.tertiaryLabel,

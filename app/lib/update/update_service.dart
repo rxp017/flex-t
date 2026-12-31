@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -87,7 +89,7 @@ class UpdateService extends ChangeNotifier {
       _availableUpdate != null &&
       _availableUpdate!.version != _dismissedBannerVersion;
 
-  /// Normalizes a release tag/version like `v0.2.1+3` into `[0, 2, 1]`.
+  /// Normalizes a release tag/version like `v0.4.0+4` into `[0, 4, 0]`.
   static List<int> parseSemver(String raw) {
     var clean = raw.trim();
     if (clean.startsWith('v') || clean.startsWith('V')) {
@@ -104,7 +106,7 @@ class UpdateService extends ChangeNotifier {
     );
   }
 
-  /// Strips leading `v`/`V` and build metadata for display (`v0.2.1` -> `0.2.1`).
+  /// Strips leading `v`/`V` and build metadata for display (`v0.4.0` -> `0.4.0`).
   static String normalizeVersion(String raw) {
     var clean = raw.trim();
     if (clean.startsWith('v') || clean.startsWith('V')) {
@@ -125,9 +127,13 @@ class UpdateService extends ChangeNotifier {
     return false;
   }
 
-  /// Starts background update checks (3s after launch, then every 4 hours).
+  /// Starts background update checks (3s after launch, then every 4 hours)
+  /// and cleans up any leftover Android APK from a completed upgrade.
   void startAutoCheck() {
     if (_disposed) return;
+    if (!kIsWeb && Platform.isAndroid) {
+      unawaited(_cleanupStaleAndroidApks());
+    }
     _initialTimer?.cancel();
     _periodicTimer?.cancel();
     _initialTimer = Timer(const Duration(seconds: 3), () {
@@ -137,6 +143,19 @@ class UpdateService extends ChangeNotifier {
       const Duration(hours: 4),
       (_) => unawaited(checkForUpdates()),
     );
+  }
+
+  Future<void> _cleanupStaleAndroidApks() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final f1 = File(p.join(support.path, 'updates', 'FlexT-android.apk'));
+      if (f1.existsSync()) await f1.delete();
+    } catch (_) {}
+    try {
+      final tmp = await getTemporaryDirectory();
+      final f2 = File(p.join(tmp.path, 'updates', 'FlexT-android.apk'));
+      if (f2.existsSync()) await f2.delete();
+    } catch (_) {}
   }
 
   /// Re-checks on app resume if the last check was over 30 minutes ago.
@@ -377,6 +396,147 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
+  /// Generates a resilient Windows `.cmd` helper for portable ZIP updates:
+  /// - Polls until [appPid] exits (force-terminating after ~8s so no DLL stays locked)
+  /// - Replaces all files & nested subdirectories cleanly via built-in `robocopy.exe`
+  /// - Falls back to UAC-elevated `robocopy` if the app sits in a protected folder
+  /// - Relaunches [targetExe] cleanly (skipped when `FLEXT_SKIP_RELAUNCH=1` in tests)
+  static String buildWindowsPortableUpdateCmd({
+    required int appPid,
+    required String sourceDir,
+    required String appDir,
+    required String targetExe,
+    required String stageDir,
+    String? logFile,
+  }) {
+    final log = logFile ?? p.join(Directory.systemTemp.path, 'flext_update.log');
+    return '''@echo off
+setlocal enableextensions
+set "APP_PID=$appPid"
+set "SOURCE_DIR=${_cmdSafe(sourceDir)}"
+set "APP_DIR=${_cmdSafe(appDir)}"
+set "TARGET_EXE=${_cmdSafe(targetExe)}"
+set "STAGE_DIR=${_cmdSafe(stageDir)}"
+set "LOG_FILE=${_cmdSafe(log)}"
+
+echo [%DATE% %TIME%] Flex T. portable update starting > "%LOG_FILE%"
+
+set /a WAIT_LOOPS=0
+:wait_loop
+tasklist /FI "PID eq %APP_PID%" 2>nul | find /I "%APP_PID%" >nul
+if errorlevel 1 goto copy_files
+set /a WAIT_LOOPS+=1
+if %WAIT_LOOPS% GEQ 16 (
+  echo Force closing lingering PID %APP_PID% >> "%LOG_FILE%"
+  taskkill /F /PID %APP_PID% >> "%LOG_FILE%" 2>&1
+  ping 127.0.0.1 -n 2 >nul
+  goto copy_files
+)
+ping 127.0.0.1 -n 2 >nul
+goto wait_loop
+
+:copy_files
+robocopy "%SOURCE_DIR%" "%APP_DIR%" /E /IS /IT /R:20 /W:1 /NP /NFL /NDL >> "%LOG_FILE%" 2>&1
+set "RC=%ERRORLEVEL%"
+echo Robocopy exit code: %RC% >> "%LOG_FILE%"
+if %RC% GEQ 8 (
+  echo Retrying robocopy with elevation... >> "%LOG_FILE%"
+  powershell.exe -NoProfile -NonInteractive -Command "Start-Process -FilePath 'robocopy.exe' -ArgumentList '\\"%SOURCE_DIR%\\"','\\"%APP_DIR%\\"','/E','/IS','/IT','/R:10','/W:1' -Verb RunAs -Wait" >> "%LOG_FILE%" 2>&1
+)
+
+if "%FLEXT_SKIP_RELAUNCH%"=="1" goto cleanup
+if exist "%TARGET_EXE%" (
+  echo Relaunching "%TARGET_EXE%" >> "%LOG_FILE%"
+  start "" /D "%APP_DIR%" "%TARGET_EXE%"
+)
+
+:cleanup
+ping 127.0.0.1 -n 2 >nul
+rmdir /S /Q "%STAGE_DIR%" >nul 2>&1
+exit /b 0
+''';
+  }
+
+  /// Generates a resilient Windows `.cmd` helper for Inno Setup installations:
+  /// runs [setupExe] directly via `CreateProcess` (never PowerShell `Start-Process`
+  /// `ShellExecuteExW`) with `/VERYSILENT` and automatic `/SILENT` fallback.
+  static String buildWindowsInstallerUpdateCmd({
+    required int appPid,
+    required String setupExe,
+    required String appDir,
+    required String targetExe,
+    required String stageDir,
+    String? logFile,
+  }) {
+    final log = logFile ?? p.join(Directory.systemTemp.path, 'flext_update.log');
+    return '''@echo off
+setlocal enableextensions
+set "APP_PID=$appPid"
+set "SETUP_EXE=${_cmdSafe(setupExe)}"
+set "APP_DIR=${_cmdSafe(appDir)}"
+set "TARGET_EXE=${_cmdSafe(targetExe)}"
+set "STAGE_DIR=${_cmdSafe(stageDir)}"
+set "LOG_FILE=${_cmdSafe(log)}"
+
+echo [%DATE% %TIME%] Flex T. installer update starting > "%LOG_FILE%"
+
+set /a WAIT_LOOPS=0
+:wait_loop
+tasklist /FI "PID eq %APP_PID%" 2>nul | find /I "%APP_PID%" >nul
+if errorlevel 1 goto run_setup
+set /a WAIT_LOOPS+=1
+if %WAIT_LOOPS% GEQ 16 (
+  taskkill /F /PID %APP_PID% >> "%LOG_FILE%" 2>&1
+  ping 127.0.0.1 -n 2 >nul
+  goto run_setup
+)
+ping 127.0.0.1 -n 2 >nul
+goto wait_loop
+
+:run_setup
+"%SETUP_EXE%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR="%APP_DIR%" >> "%LOG_FILE%" 2>&1
+if errorlevel 1 (
+  echo Retrying installer in silent mode... >> "%LOG_FILE%"
+  "%SETUP_EXE%" /SILENT /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR="%APP_DIR%" >> "%LOG_FILE%" 2>&1
+)
+
+if "%FLEXT_SKIP_RELAUNCH%"=="1" goto cleanup
+if exist "%TARGET_EXE%" (
+  echo Relaunching "%TARGET_EXE%" >> "%LOG_FILE%"
+  start "" /D "%APP_DIR%" "%TARGET_EXE%"
+)
+
+:cleanup
+ping 127.0.0.1 -n 2 >nul
+rmdir /S /Q "%STAGE_DIR%" >nul 2>&1
+exit /b 0
+''';
+  }
+
+  /// Extracts a ZIP archive in a background isolate with path-traversal protection.
+  static Future<void> extractZipSafe(String zipPath, String destDir) {
+    return Isolate.run(() {
+      final bytes = File(zipPath).readAsBytesSync();
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final canonicalDest = p.canonicalize(destDir);
+      Directory(canonicalDest).createSync(recursive: true);
+
+      for (final file in archive) {
+        final outPath = p.canonicalize(p.join(canonicalDest, file.name));
+        if (!p.isWithin(canonicalDest, outPath) && outPath != canonicalDest) {
+          continue;
+        }
+        if (file.isFile) {
+          final outFile = File(outPath);
+          outFile.parent.createSync(recursive: true);
+          outFile.writeAsBytesSync(file.content as List<int>, flush: true);
+        } else {
+          Directory(outPath).createSync(recursive: true);
+        }
+      }
+    });
+  }
+
   Future<bool> _installOnWindows(
     ReleaseUpdateInfo info, {
     Future<void> Function()? onBeforeExit,
@@ -395,6 +555,8 @@ class UpdateService extends ChangeNotifier {
     }
     stageDir.createSync(recursive: true);
 
+    late final File scriptFile;
+
     if (isInstaller) {
       final setupFile = File(p.join(stageDir.path, 'FlexT-Setup-x64.exe'));
       _statusMessage = 'Downloading Flex T. v${info.version} installer...';
@@ -412,38 +574,16 @@ class UpdateService extends ChangeNotifier {
 
       _statusMessage = 'Applying update and restarting...';
       _notify();
-      final scriptFile = File(p.join(stageDir.path, 'apply_installer.ps1'));
-      scriptFile.writeAsStringSync('''
-\$ErrorActionPreference = 'SilentlyContinue'
-\$AppPid = $pid
-\$SetupExe = ${_psQuote(setupFile.path)}
-\$TargetExe = ${_psQuote(exePath)}
-\$StageDir = ${_psQuote(stageDir.path)}
-Wait-Process -Id \$AppPid -Timeout 15 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-Start-Process -FilePath \$SetupExe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS' -Wait
-if (Test-Path -LiteralPath \$TargetExe) {
-  Start-Process -FilePath \$TargetExe
-}
-Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinue
-''');
-
-      await Process.start(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptFile.path,
-        ],
-        mode: ProcessStartMode.detached,
+      scriptFile = File(p.join(stageDir.path, 'apply_installer.cmd'));
+      scriptFile.writeAsStringSync(
+        buildWindowsInstallerUpdateCmd(
+          appPid: pid,
+          setupExe: setupFile.path,
+          appDir: appDir,
+          targetExe: exePath,
+          stageDir: stageDir.path,
+        ),
       );
-      await onBeforeExit?.call();
-      exit(0);
     } else {
       final zipFile = File(p.join(stageDir.path, 'FlexT-windows-x64.zip'));
       _statusMessage = 'Downloading Flex T. v${info.version}...';
@@ -462,19 +602,7 @@ Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinu
       _statusMessage = 'Extracting update...';
       _notify();
       final extractDir = Directory(p.join(stageDir.path, 'extracted'));
-      extractDir.createSync(recursive: true);
-      final res = await Process.run(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Expand-Archive -LiteralPath ${_psQuote(zipFile.path)} -DestinationPath ${_psQuote(extractDir.path)} -Force',
-        ],
-      );
-      if (res.exitCode != 0) {
-        throw StateError('Failed to extract update archive.');
-      }
+      await extractZipSafe(zipFile.path, extractDir.path);
 
       var sourceFolder = p.join(extractDir.path, 'FlexT');
       if (!File(p.join(sourceFolder, 'FlexT.exe')).existsSync()) {
@@ -487,52 +615,39 @@ Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinu
 
       _statusMessage = 'Applying update and restarting...';
       _notify();
-      final scriptFile = File(p.join(stageDir.path, 'apply_portable.ps1'));
-      scriptFile.writeAsStringSync('''
-\$ErrorActionPreference = 'SilentlyContinue'
-\$AppPid = $pid
-\$SourceDir = ${_psQuote(sourceFolder)}
-\$AppDir = ${_psQuote(appDir)}
-\$TargetExe = ${_psQuote(exePath)}
-\$StageDir = ${_psQuote(stageDir.path)}
-Wait-Process -Id \$AppPid -Timeout 15 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-for (\$i = 0; \$i -lt 6; \$i++) {
-  try {
-    Copy-Item -Path (Join-Path \$SourceDir '*') -Destination \$AppDir -Recurse -Force -ErrorAction Stop
-    break
-  } catch {
-    Start-Sleep -Milliseconds 500
-  }
-}
-if (Test-Path -LiteralPath \$TargetExe) {
-  Start-Process -FilePath \$TargetExe
-}
-Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinue
-''');
-
-      await Process.start(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptFile.path,
-        ],
-        mode: ProcessStartMode.detached,
+      scriptFile = File(p.join(stageDir.path, 'apply_portable.cmd'));
+      scriptFile.writeAsStringSync(
+        buildWindowsPortableUpdateCmd(
+          appPid: pid,
+          sourceDir: sourceFolder,
+          appDir: appDir,
+          targetExe: exePath,
+          stageDir: stageDir.path,
+        ),
       );
-      await onBeforeExit?.call();
-      exit(0);
     }
+
+    // Release SQLite/sockets/tray cleanly with a hard 2s timeout BEFORE launching helper & exiting
+    try {
+      await onBeforeExit
+          ?.call()
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+    } catch (_) {}
+
+    await Process.start(
+      'cmd.exe',
+      ['/d', '/c', scriptFile.path],
+      mode: ProcessStartMode.detached,
+      workingDirectory: stageDir.path,
+    );
+    exit(0);
   }
 
   Future<bool> _installOnAndroid(ReleaseUpdateInfo info) async {
-    final tmpDir = await getTemporaryDirectory();
-    final updatesDir = Directory(p.join(tmpDir.path, 'updates'));
+    // Store in persistent application support filesDir (NOT cacheDir) so Android
+    // never evicts a 70+ MB APK mid-download or while granting unknown-apps permission.
+    final supportDir = await getApplicationSupportDirectory();
+    final updatesDir = Directory(p.join(supportDir.path, 'updates'));
     if (!updatesDir.existsSync()) {
       updatesDir.createSync(recursive: true);
     }
@@ -578,12 +693,15 @@ Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinu
     int expectedBytes = 0,
   }) async {
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 15);
+    client.connectionTimeout = const Duration(seconds: 25);
     IOSink? sink;
     try {
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 20));
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 25));
+      req.followRedirects = true;
+      req.maxRedirects = 8;
       req.headers.set('User-Agent', 'FlexT/$currentVersion');
-      final resp = await req.close().timeout(const Duration(seconds: 20));
+      req.headers.set('Accept', 'application/octet-stream');
+      final resp = await req.close().timeout(const Duration(seconds: 25));
       if (resp.statusCode != HttpStatus.ok) {
         throw HttpException('Download returned HTTP ${resp.statusCode}');
       }
@@ -600,7 +718,14 @@ Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinu
       var received = 0;
       var lastNotifyMs = 0;
 
-      await for (final chunk in resp) {
+      // Per-chunk inactivity timeout (45s between chunks) supports slow mobile links
+      final guarded = resp.timeout(
+        const Duration(seconds: 45),
+        onTimeout: (eventSink) =>
+            eventSink.addError(TimeoutException('Download stalled')),
+      );
+
+      await for (final chunk in guarded) {
         sink.add(chunk);
         received += chunk.length;
         final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -666,7 +791,7 @@ Remove-Item -LiteralPath \$StageDir -Recurse -Force -ErrorAction SilentlyContinu
     }
   }
 
-  static String _psQuote(String value) => "'${value.replaceAll("'", "''")}'";
+  static String _cmdSafe(String value) => value.replaceAll('%', '%%');
 
   static String _trimTrailingSlash(String s) {
     var out = s.trim();

@@ -26,6 +26,7 @@ class DesktopShell extends StatelessWidget {
     required this.controller,
     this.syncService,
     this.webBridgeServer,
+    this.onBeforeUpdateExit,
     this.dashboardScrollController,
     this.referenceToday,
   });
@@ -33,6 +34,7 @@ class DesktopShell extends StatelessWidget {
   final AppController controller;
   final SyncService? syncService;
   final WebBridgeServer? webBridgeServer;
+  final Future<void> Function()? onBeforeUpdateExit;
   final ScrollController? dashboardScrollController;
   final DateTime? referenceToday;
 
@@ -77,7 +79,8 @@ class DesktopShell extends StatelessWidget {
             maxWidth: 460,
             builder: (_) => UpdateModal(
               updater: updater,
-              onBeforeExit: controller.prepareForUpdateExit,
+              onBeforeExit:
+                  onBeforeUpdateExit ?? controller.prepareForUpdateExit,
             ),
           );
         }
@@ -333,7 +336,10 @@ class DesktopShell extends StatelessWidget {
           syncService: syncService,
           referenceNow: referenceToday,
         ),
-      NavTab.settings => SettingsScreen(controller: controller),
+      NavTab.settings => SettingsScreen(
+          controller: controller,
+          onBeforeUpdateExit: onBeforeUpdateExit,
+        ),
     };
   }
 }

@@ -9,7 +9,14 @@ import {
 } from '../src/tokenizer.mjs';
 import { parseChatGptConversation } from '../src/parsers/chatgpt_parser.mjs';
 import { parseClaudeConversation } from '../src/parsers/claude_parser.mjs';
-import { normalizeGeminiConversation } from '../src/parsers/gemini_parser.mjs';
+import {
+  normalizeGeminiConversation,
+  normalizeGeminiModelAndEffort,
+  parseBatchExecuteEnvelope,
+  parseGeminiListResponse,
+  parseGeminiRpcConversation,
+} from '../src/parsers/gemini_parser.mjs';
+import { runPool } from '../src/sync_pool.mjs';
 
 test('exact o200k_base BPE tokenization & calibrated Claude/Gemini accuracy', () => {
   const prose =
@@ -274,4 +281,103 @@ test('Gemini normalizer counts thinking, Imagen images, Veo videos, code & files
   assert.equal(ledger.tool_counts['Videos generated'], 1);
   assert.equal(ledger.tool_counts['Files generated'], 1);
   assert.ok(ledger.tool_counts['Code blocks generated'] >= 1);
+});
+
+test('Gemini batchexecute RPC parser handles MaZiqc pagination, hNvQHb turns/timestamps & glued model names', () => {
+  const maZiqcInner = [
+    null,
+    'CURSOR_PAGE_2_TOKEN',
+    [
+      ['c_abc12345', 'Deploy Flutter App', null, null, null, [1797100100, 0]],
+      ['c_def67890', 'Debug Web Extension', null, null, null, [1797100900, 0]],
+    ],
+  ];
+  const rawListText = `)]}'\n\n123\n${JSON.stringify([['wrb.fr', 'MaZiqc', JSON.stringify(maZiqcInner), null, null, null, 'generic']])}`;
+  const decodedList = parseBatchExecuteEnvelope(rawListText, 'MaZiqc');
+  const { conversations, nextCursor } = parseGeminiListResponse(decodedList);
+  assert.equal(nextCursor, 'CURSOR_PAGE_2_TOKEN');
+  assert.equal(conversations.length, 2);
+  assert.equal(conversations[0].id, 'abc12345');
+  assert.equal(conversations[0].updatedAt, 1797100100);
+  assert.equal(conversations[1].title, 'Debug Web Extension');
+
+  // hNvQHb returns turns newest-first; parser sorts them chronologically and extracts media/code/thinking
+  const turn2 = [
+    ['c_abc12345', 'r_turn2'],
+    null,
+    [['Generate a poster and video clip.']],
+    [
+      [
+        'rc_cand2',
+        ['Done! Here is your code:\n```ts\nexport const ok = true;\n```'],
+        'https://lh3.googleusercontent.com/rd-gg/generated-poster-1',
+        'https://storage.googleapis.com/veo-demo/clip.mp4',
+        'Gemini NeonHigh',
+      ],
+    ],
+    [1797100500, 0],
+  ];
+  const turn1 = [
+    ['c_abc12345', 'r_turn1'],
+    null,
+    [['Analyze this screenshot'], ['image/png']],
+    [
+      [
+        'rc_cand1',
+        ['Looks like a clean Liquid Glass dashboard.'],
+      ],
+    ],
+    [1797100100, 0],
+  ];
+  const rawConvText = `)]}'\n\n456\n${JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify([[turn2, turn1]]), null, null, null, 'generic']])}`;
+  const decodedConv = parseBatchExecuteEnvelope(rawConvText, 'hNvQHb');
+  const raw = parseGeminiRpcConversation(
+    decodedConv,
+    { id: 'abc12345', title: 'Deploy Flutter App', updatedAt: 1797100500 },
+    { key: 'alex@example.com', email: 'alex@example.com' },
+  );
+  const ledger = computeConversationLedger('gemini_web', raw);
+
+  assert.equal(ledger.turns.length, 2);
+  assert.equal(ledger.turns[0].ts, 1797100100);
+  assert.equal(ledger.turns[1].ts, 1797100500);
+  assert.equal(ledger.turns[1].model, 'Gemini Neon');
+  assert.equal(ledger.turns[1].effort, 'High');
+  assert.ok(ledger.turns[1].cache_read > 0);
+  assert.equal(ledger.tool_counts['Images generated'], 1);
+  assert.equal(ledger.tool_counts['Videos generated'], 1);
+  assert.equal(ledger.tool_counts['Files & images uploaded'], 1);
+  assert.equal(ledger.tool_counts['Code blocks generated'], 1);
+  assert.equal(JSON.stringify(ledger).includes('Liquid Glass dashboard'), false);
+
+  assert.deepEqual(normalizeGeminiModelAndEffort('Gemini NeonHigh'), { model: 'Gemini Neon', effort: 'High' });
+  assert.deepEqual(normalizeGeminiModelAndEffort('Geminihelium'), { model: 'Gemini Helium', effort: null });
+  assert.deepEqual(normalizeGeminiModelAndEffort('Gemini 4 Neon'), { model: 'Gemini Neon', effort: null });
+});
+
+test('sync_pool runPool processes items concurrently up to concurrency limit and honors cancellation', async () => {
+  const items = Array.from({ length: 18 }, (_, i) => i);
+  let active = 0;
+  let peak = 0;
+  const done = [];
+  await runPool(items, 6, async (item) => {
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 8));
+    done.push(item);
+    active--;
+  });
+  assert.equal(done.length, 18);
+  assert.ok(peak >= 2 && peak <= 6, `Expected bounded concurrency <= 6, got ${peak}`);
+
+  const stopped = [];
+  await runPool(
+    items,
+    4,
+    async (item) => {
+      stopped.push(item);
+    },
+    () => stopped.length >= 3,
+  );
+  assert.ok(stopped.length < items.length);
 });

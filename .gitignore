@@ -20,6 +20,7 @@ app/android/.gradle/
 app/android/local.properties
 app/android/key.properties
 *.jks
+!app/android/app/flext-community.jks
 *.keystore
 dist/
 installer/Output/

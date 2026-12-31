@@ -169,16 +169,52 @@ void createCodexStateDb(String dbPath, List<List<Object?>> rows) {
 void main() {
   group('ModelNameParser & ProtobufLite', () {
     test('parses display names, Antigravity IDs, Codex IDs, and Claude IDs', () {
-      expect(ModelNameParser.parse('Gemini 4 Carbon (High)'), ('Gemini 4 Carbon', 'High'));
+      expect(ModelNameParser.parse('Gemini 4 Carbon (High)'), ('Gemini Carbon', 'High'));
       expect(ModelNameParser.parse('claude-opus-5-5-high'), ('Claude Opus 5.5', 'High'));
-      expect(ModelNameParser.parse('gemini-4-neon-xhigh'), ('Gemini 4 Neon', 'XHigh'));
+      expect(ModelNameParser.parse('gemini-4-neon-xhigh'), ('Gemini Neon', 'XHigh'));
       expect(
         ModelNameParser.parse('gemini-4-hydrogen-tiered-high'),
-        ('Gemini 4 Hydrogen Tiered', 'High'),
+        ('Gemini Hydrogen', 'High'),
       );
+      expect(ModelNameParser.parse('Gemini Helium (Extra High)'), ('Gemini Helium', 'XHigh'));
+      expect(ModelNameParser.parse('Gemini NeonHigh'), ('Gemini Neon', 'High'));
+      expect(ModelNameParser.parse('Geminihelium'), ('Gemini Helium', null));
+      expect(ModelNameParser.parse('GPT-6 T Mini Mini'), ('GPT-6 T Mini', null));
+      expect(ModelNameParser.parse('MODEL_PLACEHOLDER_M535'), ('Other / system', null));
       expect(ModelNameParser.parse('gpt-6.1-sol'), ('GPT-6.1 Sol', null));
       expect(ModelNameParser.parse('claude-sonnet-4-5-20250929'), ('Claude Sonnet 4.5', null));
       expect(ModelNameParser.parse(null), ('Other / system', null));
+    });
+
+    test('computes verified 2026 API pricing across Gemini, Claude 4/5, and GPT-5/6 families', () {
+      double oneM(String m, {int inp = 1000000, int cr = 0, int cw = 0, int out = 0}) =>
+          PricingRule.costUsd(
+            model: m,
+            input: inp,
+            cacheRead: cr,
+            cacheWrite: cw,
+            output: out,
+          );
+
+      // Gemini elemental & 3.8 Flash
+      expect(oneM('Gemini Neon', inp: 1000000, cr: 1000000, out: 1000000), closeTo(18.15, 1e-6));
+      expect(oneM('Gemini Carbon', inp: 1000000, cr: 1000000, out: 1000000), closeTo(24.20, 1e-6));
+      expect(oneM('Gemini Helium', inp: 1000000, cr: 1000000, out: 1000000), closeTo(9.075, 1e-6));
+      expect(oneM('Gemini 3.8 Flash', inp: 1000000, cr: 1000000, out: 1000000), closeTo(4.575, 1e-6));
+
+      // Claude 5.x vs 4.x differentiation
+      expect(oneM('Claude Opus 5.5', inp: 1000000, cr: 1000000, cw: 1000000, out: 1000000), closeTo(29.20, 1e-6));
+      expect(oneM('Claude Opus 4.5', inp: 1000000, cr: 1000000, cw: 1000000, out: 1000000), closeTo(36.75, 1e-6));
+      expect(oneM('Claude Sonnet 5.5', inp: 1000000, cr: 1000000, cw: 1000000, out: 1000000), closeTo(14.60, 1e-6));
+      expect(oneM('Claude Sonnet 4.6', inp: 1000000, cr: 1000000, cw: 1000000, out: 1000000), closeTo(22.05, 1e-6));
+
+      // GPT-6 / GPT-5.6 families
+      expect(oneM('GPT-6.3 Astra', inp: 1000000, cr: 1000000, out: 1000000), closeTo(48.40, 1e-6));
+      expect(oneM('GPT-6.1 Sol', inp: 1000000, cr: 1000000, out: 1000000), closeTo(12.10, 1e-6));
+      expect(oneM('GPT-5.6 Sol', inp: 1000000, cr: 1000000, out: 1000000), closeTo(24.40, 1e-6));
+      expect(oneM('GPT-5.6 Terra', inp: 1000000, cr: 1000000, out: 1000000), closeTo(14.20, 1e-6));
+      expect(oneM('GPT-6 Luna', inp: 1000000, cr: 1000000, out: 1000000), closeTo(0.61, 1e-6));
+      expect(oneM('GPT-5.6 T Mini', inp: 1000000, cr: 1000000, out: 1000000), closeTo(2.275, 1e-6));
     });
 
     test('throws ProtoException on invalid wire type and safely skips in decoders', () {
@@ -1107,6 +1143,244 @@ void main() {
       expect(swapped.prompts.length, 1);
       expect(swapped.prompts.first.account.accountKey, 'chatgpt_web:work@example.com');
       expect(claudeDir.existsSync(), isTrue);
+    });
+  });
+
+  group('v0.4.0 Orchestrator segregation & Antigravity per-step account attribution', () {
+    test('segregates Orchestrator multi-model turns + subagent transcript.jsonl & rolls up parent cost', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_orch_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final appDir = p.join(tmp.path, 'antigravity');
+      final ideDir = p.join(tmp.path, 'antigravity-ide');
+      final appRoaming = p.join(tmp.path, 'roaming_app');
+      Directory(p.join(appDir, 'conversations')).createSync(recursive: true);
+      Directory(p.join(appDir, 'brain', 'parent-orch', '.system_generated', 'logs'))
+          .createSync(recursive: true);
+      Directory(p.join(appDir, 'brain', 'child-sub', '.system_generated', 'logs'))
+          .createSync(recursive: true);
+      Directory(appRoaming).createSync(recursive: true);
+
+      File(p.join(appRoaming, 'app_storage.json')).writeAsStringSync(
+        jsonEncode({'agy.onboarding.lastLoginUsername': 'orch@example.com'}),
+      );
+
+      final t0 = DateTime(2026, 12, 22, 10, 0).millisecondsSinceEpoch ~/ 1000;
+      String isoUtc(int s) =>
+          DateTime.fromMillisecondsSinceEpoch(s * 1000, isUtc: true).toIso8601String();
+
+      // Parent Orchestrator DB: gen_metadata only says "Orchestrator (Neon)" and placeholder IDs
+      createAgConvDb(
+        p.join(appDir, 'conversations', 'parent-orch.db'),
+        [
+          (1, 15, makeStepMeta(t0, inp: 100000, out: 10000, cache: 500000)),
+          (2, 15, makeStepMeta(t0 + 60, inp: 200000, out: 20000, cache: 400000)),
+        ],
+        [
+          makeGenMeta(100000, 10000, 500000, modelId: 'MODEL_PLACEHOLDER_M535', displayName: 'Orchestrator (Neon)'),
+          makeGenMeta(200000, 20000, 400000, modelId: 'MODEL_PLACEHOLDER_M535', displayName: 'Orchestrator (Neon)'),
+        ],
+      );
+
+      // Parent transcript_full.jsonl reveals exact underlying planning + execution models
+      File(p.join(appDir, 'brain', 'parent-orch', '.system_generated', 'logs', 'transcript_full.jsonl'))
+          .writeAsStringSync(
+        '${[
+          jsonEncode({
+            'step_index': 1,
+            'type': 'PLANNER_RESPONSE',
+            'created_at': isoUtc(t0),
+            'model': 'claude-opus-5-5-high',
+            'input_tokens': 100000,
+            'cache_read_tokens': 500000,
+            'output_tokens': 10000,
+          }),
+          jsonEncode({
+            'step_index': 2,
+            'type': 'PLANNER_RESPONSE',
+            'created_at': isoUtc(t0 + 60),
+            'model': 'gemini-4-neon-xhigh',
+            'input_tokens': 200000,
+            'cache_read_tokens': 400000,
+            'output_tokens': 20000,
+          }),
+        ].join('\n')}\n',
+      );
+
+      // Child subagent has ONLY transcript.jsonl (not transcript_full.jsonl) running Gemini Helium
+      createAgConvDb(
+        p.join(appDir, 'conversations', 'child-sub.db'),
+        [(1, 15, makeStepMeta(t0 + 90, inp: 50000, out: 5000, cache: 100000))],
+        [makeGenMeta(50000, 5000, 100000, modelId: 'MODEL_PLACEHOLDER_M535', displayName: 'Orchestrator (Neon)')],
+      );
+      File(p.join(appDir, 'brain', 'child-sub', '.system_generated', 'logs', 'transcript.jsonl'))
+          .writeAsStringSync(
+        '${jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'created_at': isoUtc(t0 + 90),
+          'model': 'gemini-helium-xhigh',
+          'input_tokens': 50000,
+          'cache_read_tokens': 100000,
+          'output_tokens': 5000,
+        })}\n',
+      );
+
+      createAgSummariesDb(p.join(appDir, 'conversation_summaries.db'), [
+        ['parent-orch', 'Build Orchestrated Feature', '', '', '', '', '2026-12-22', Uint8List(0)],
+        ['child-sub', 'Subagent Research', '', '', 'research', 'parent-orch', '2026-12-22', Uint8List(0)],
+      ]);
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [
+          AntigravityPlugin(
+            appDir: appDir,
+            ideDir: ideDir,
+            appRoamingDir: appRoaming,
+            includeIde: false,
+          ),
+        ],
+        settings: const FlexSettings(enabledSources: {'antigravity'}),
+      );
+
+      final res = await engine.scanAll(now: (t0 + 600).toDouble());
+      final view = res.snapshot.viewFor('antigravity');
+
+      final modelNames = view.models.map((m) => m.name).toSet();
+      expect(modelNames, containsAll(['Claude Opus 5.5', 'Gemini Neon', 'Gemini Helium']));
+      expect(modelNames.any((n) => n.toLowerCase().contains('orchestrator')), isFalse);
+      expect(modelNames.contains('Other / system'), isFalse);
+
+      // Parent conversation rolls up subagent tokens, cost, and models
+      final parentChat = view.chats.firstWhere((c) => c.id == 'parent-orch');
+      expect(parentChat.children, ['child-sub']);
+      expect(
+        parentChat.tokensTotal,
+        (100000 + 500000 + 10000) + (200000 + 400000 + 20000) + (50000 + 100000 + 5000),
+      );
+      expect(parentChat.models, containsAll(['Claude Opus 5.5', 'Gemini Neon', 'Gemini Helium']));
+      expect(parentChat.costUsd, closeTo(view.totals.costUsd, 0.01));
+    });
+
+    test('attributes new steps in an existing Antigravity chat to the currently active account after swap', () async {
+      final tmp = Directory.systemTemp.createTempSync('flex_ag_swap_conv_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final appDir = p.join(tmp.path, 'antigravity');
+      final ideDir = p.join(tmp.path, 'antigravity-ide');
+      final appRoaming = p.join(tmp.path, 'roaming_app');
+      Directory(p.join(appDir, 'conversations')).createSync(recursive: true);
+      Directory(appRoaming).createSync(recursive: true);
+
+      final storageFile = File(p.join(appRoaming, 'app_storage.json'));
+      storageFile.writeAsStringSync(
+        jsonEncode({'agy.onboarding.lastLoginUsername': 'accountA@example.com'}),
+      );
+
+      final t0 = DateTime(2026, 12, 22, 12, 0).millisecondsSinceEpoch ~/ 1000;
+      final convDbPath = p.join(appDir, 'conversations', 'long-chat.db');
+      createAgConvDb(
+        convDbPath,
+        [(1, 15, makeStepMeta(t0, inp: 5000, out: 1000, cache: 4000))],
+        [makeGenMeta(5000, 1000, 4000, modelId: 'gemini-4-neon-high')],
+      );
+
+      final db = FlexIndexDb.openInMemory();
+      addTearDown(db.close);
+      final engine = FlexEngine(
+        indexDb: db,
+        plugins: [
+          AntigravityPlugin(
+            appDir: appDir,
+            ideDir: ideDir,
+            appRoamingDir: appRoaming,
+            includeIde: false,
+          ),
+        ],
+        settings: const FlexSettings(enabledSources: {'antigravity'}),
+      );
+
+      // Scan 1 under Account A -> step 1 (10,000 tokens) belongs to Account A
+      final r1 = await engine.scanAll(now: (t0 + 60).toDouble());
+      expect(
+        r1.snapshot.accounts
+            .firstWhere((a) => a.accountKey == 'antigravity:accounta@example.com')
+            .tokens,
+        10000,
+      );
+
+      // User swaps Antigravity App to Account B and continues the EXACT SAME conversation!
+      storageFile.writeAsStringSync(
+        jsonEncode({'agy.onboarding.lastLoginUsername': 'accountB@example.com'}),
+      );
+      storageFile.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+
+      File(convDbPath).deleteSync();
+      createAgConvDb(
+        convDbPath,
+        [
+          (1, 15, makeStepMeta(t0, inp: 5000, out: 1000, cache: 4000)),
+          (2, 15, makeStepMeta(t0 + 300, inp: 15000, out: 5000, cache: 10000)),
+        ],
+        [
+          makeGenMeta(5000, 1000, 4000, modelId: 'gemini-4-neon-high'),
+          makeGenMeta(15000, 5000, 10000, modelId: 'gemini-4-neon-high'),
+        ],
+      );
+      File(convDbPath).setLastModifiedSync(DateTime.now().add(const Duration(seconds: 10)));
+
+      final r2 = await engine.scanAll(now: (t0 + 400).toDouble());
+      expect(r2.prompts.length, 1);
+      expect(r2.prompts.single.account.accountKey, 'antigravity:accountb@example.com');
+      engine.answerAccountPrompt('antigravity', 'antigravity:accountb@example.com', include: true);
+
+      final snap = engine.buildSnapshot(now: (t0 + 410).toDouble());
+      final accMap = {for (final a in snap.accounts) a.accountKey: a};
+      // Old step 1 stayed on Account A (10k), brand-new step 2 went to Account B (30k)!
+      expect(accMap['antigravity:accounta@example.com']?.tokens, 10000);
+      expect(accMap['antigravity:accountb@example.com']?.tokens, 30000);
+
+      // Verify one-time migration repairs misattributed post-swap pure-App steps
+      // Simulate Account B having an earlier anchor event at t0+200 while step 2 at t0+300 was stuck on Account A
+      db.upsertEvent(
+        TokenEvent(
+          source: 'antigravity',
+          accountKey: 'antigravity:accountb@example.com',
+          conv: 'fresh-b-chat',
+          step: '1',
+          ts: (t0 + 200).toDouble(),
+          model: 'Gemini Neon',
+          input: 1000,
+          cacheRead: 0,
+          output: 500,
+        ),
+      );
+      db.upsertConv(
+        ConvRecord(
+          source: 'antigravity',
+          conv: 'fresh-b-chat',
+          title: 'Fresh B Chat',
+          accountKey: 'antigravity:accountb@example.com',
+          originMask: 1,
+          firstTs: (t0 + 200).toDouble(),
+          lastTs: (t0 + 200).toDouble(),
+        ),
+      );
+      db.db.execute(
+        "UPDATE events SET account_key = 'antigravity:accounta@example.com' WHERE conv = 'long-chat' AND step = '2'",
+      );
+      db.setMeta('antigravity_attribution_v4', '0');
+      final repaired = db.migrateCanonicalModelsAndAntigravityAccounts(
+        activeAppAccountKey: 'antigravity:accountb@example.com',
+      );
+      expect(repaired, isTrue);
+      final snapAfterRepair = engine.buildSnapshot(now: (t0 + 420).toDouble());
+      final repairedMap = {for (final a in snapAfterRepair.accounts) a.accountKey: a};
+      expect(repairedMap['antigravity:accounta@example.com']?.tokens, 10000);
+      expect(repairedMap['antigravity:accountb@example.com']?.tokens, 31500);
     });
   });
 }

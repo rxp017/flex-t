@@ -111,11 +111,13 @@
 
 ### Browser Extension — ChatGPT, Claude & Gemini Web (3 Steps)
 
-Count your full web chat history — including multi-turn context caching, reasoning tokens, **image generation, video generation, file generation, and code generation** — with exact `o200k_base` BPE tokenization:
+Count your full web chat history in seconds — including multi-turn context caching, reasoning tokens, **image generation, video generation, file generation, and code generation** — with exact `o200k_base` BPE tokenization and 6-worker parallel sync:
 
 1. In the **Flex T.** desktop app, open **Sources → Install Browser Extension** (this unpacks the bundled extension folder and opens it automatically — or download **[`FlexT-web-extension.zip`](https://github.com/rxp017/flex-t/releases/latest/download/FlexT-web-extension.zip)** and extract it).
 2. In Chrome or Edge, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and pick that folder.
-3. On the Flex T. setup tab that opens, click **I Agree — Open All 3 Sites & Start Counting** (if any site is signed out, Flex T. guides you to sign in first, then automatically loads and counts your entire chat history + live turns).
+3. On the Flex T. setup tab that opens, click **I Agree — Open All 3 Sites & Start Counting** (if any site is signed out, Flex T. guides you to sign in first, then automatically loads and counts your entire chat history in parallel + live turns).
+
+> **Instant Offline Import (Optional):** Already have a ChatGPT or Claude Data Export archive (`conversations.json` or `.zip`)? Click **Sources → Import Export (.zip / .json)** inside Flex T. Desktop to count thousands of historical chats locally in ~1–2 seconds with zero raw chat text stored.
 
 ### Android Mobile Companion (3 Steps)
 
@@ -128,12 +130,13 @@ Count your full web chat history — including multi-turn context caching, reaso
 ## Key Features
 
 - **Liquid Glass UI with native Windows 11 controls (Dark & Light)** — Real GLSL edge-lensing & Fresnel refraction over a pre-baked mesh wallpaper (zero per-frame `BackdropFilter`), Windows-native top-right caption buttons, bundled Inter / InterDisplay typography, and `CupertinoIcons`.
-- **Web Chats companion extension (98–99% accuracy)** — Consent-first Chrome/Edge MV3 extension for **ChatGPT Web**, **Claude Web**, and **Gemini Web** that auto-loads entire paginated/scrolled histories, runs real bundled `o200k_base` BPE tokenization in memory, counts image/video/file/code/thinking generations, and streams privacy-safe numeric ledgers over `127.0.0.1` (zero raw chat text stored).
+- **Web Chats companion extension & Export Importer (98–99% accuracy)** — Consent-first Chrome/Edge MV3 extension for **ChatGPT Web**, **Claude Web**, and **Gemini Web** with 6-worker unthrottled parallel sync (including ChatGPT Projects/Gizmos, all Claude orgs, and direct Gemini RPC), bundled `o200k_base` BPE tokenization, multimodal image/video/file/code/thinking counting, plus 1-click offline `.zip`/`.json` Data Export import inside Flex T. Desktop (zero raw chat text stored).
+- **Accurate Orchestrator model segregation & API pricing** — Automatically resolves multi-model Orchestrator runs and subagents to their exact underlying models (`Gemini Neon`, `Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Gemini Argon`, `Gemini 3.8 Flash`, `Claude Opus/Sonnet/Haiku 4.x & 5.x`, `GPT-6.3 Astra`, `GPT-6.1 Sol`, `GPT-5.6 Terra/Luna/T Mini`, and more) with verified 2026 API pricing (fully customizable in Settings).
 - **Engineered for 120 FPS** — Isolated GPU-cached card layers, zero-rebuild scroll paths, adaptive frame-time monitoring (`Auto / Full / Reduced` effects in Settings), and native highest-refresh-rate promotion on 90 Hz / 120 Hz Android displays.
 - **Live rolling counter & pace** — Rolling odometer hero with 3-ring Activity Cluster (Daily Goal, Streak, Cache Hit), live 5-minute token pace, 60-minute sparkline, and system tray watcher.
 - **Years of history in seconds** — Pure-Dart incremental SQLite WAL indexer reads Antigravity, Codex (`.jsonl` and archived `.jsonl.zst`), and Claude Code logs strictly read-only.
-- **Multi-account swap awareness** — Detects Antigravity App and Antigravity IDE accounts separately (alongside Codex and Claude Code), deduplicates repeating chats automatically, supports inline account renaming, and prompts **"Add to my total?"** whenever you switch into a new or skipped account.
-- **Automatic in-app updates** — Checks GitHub Releases automatically on Windows (supporting both portable ZIP and Setup EXE self-updates) and Android (in-app APK download & install prompt), with a manual check button in Settings.
+- **Multi-account swap awareness** — Detects Antigravity App and Antigravity IDE accounts separately (alongside Codex and Claude Code), credits each turn to the active signed-in account even when continuing an older chat after swapping accounts, deduplicates repeating chats automatically, supports inline account renaming, and prompts **"Add to my total?"** whenever you switch into a new or skipped account.
+- **Seamless 1-click in-app updates** — Checks GitHub Releases automatically on Windows (in-place `robocopy` replacement for portable ZIP and direct silent upgrade for Setup EXE) and Android (persistently signed APK downloaded into app storage and handed directly to the Android Package Installer without needing to uninstall first).
 - **Privacy-first sharing** — One-click **Private Mode** blurs chat titles, workspaces, and emails across the UI; exported Glass (`1200×675`) and Story (`1080×1920`) PNGs never contain sensitive text.
 - **Pocket companion sync** — Your laptop is your database; your Android phone pulls compressed, **AES-256-GCM** encrypted snapshots over same Wi-Fi first, falling back seamlessly to an end-to-end encrypted blind Cloudflare Workers relay.
 
@@ -150,7 +153,7 @@ Flex T. never writes to or locks any AI tool's directory. External databases are
 | **Claude Code** | `~/.claude/projects` | Incrementally indexes per-project session logs with cache read/write breakdown. |
 | **ChatGPT Web** | Local loopback bridge (`127.0.0.1`) | Browser extension reads full branching history, o1/o3/o4 reasoning, DALL-E/GPT-Image, Code Interpreter & sandbox files. |
 | **Claude Web** | Local loopback bridge (`127.0.0.1`) | Browser extension reads full org chat trees, Extended Thinking traces, Artifacts, and attachments. |
-| **Gemini Web** | Local loopback bridge (`127.0.0.1`) | Browser extension auto-scrolls sidebar + chat history and captures thinking, Imagen images, Veo videos, Canvas & code blocks. |
+| **Gemini Web** | Local loopback bridge (`127.0.0.1`) | Browser extension uses direct `batchexecute` RPC (`MaZiqc` / `hNvQHb`) with DOM fallback for 6x parallel history sync, exact historical timestamps, thinking, Imagen images, Veo videos, Canvas & code blocks. |
 
 ---
 

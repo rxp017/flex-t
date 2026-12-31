@@ -136,6 +136,17 @@ class TrayWindowService with WindowListener, TrayListener {
     _onBeforeQuit = callback;
   }
 
+  /// Releases the system tray icon and close prevention right before an in-place update exit.
+  Future<void> prepareForExit() async {
+    if (!_isDesktopWindows) return;
+    try {
+      await trayManager.destroy();
+    } catch (_) {}
+    try {
+      await windowManager.setPreventClose(false);
+    } catch (_) {}
+  }
+
   Future<void> _quit() async {
     try {
       final hook = _onBeforeQuit;

@@ -80,7 +80,7 @@ jobs:
           $innoDir = 'C:\Program Files (x86)\Inno Setup 6'
           if (Test-Path $innoDir) { $env:Path = "$innoDir;$env:Path" }
           $rawRef = '${{ github.ref_name }}'
-          $ver = if ($rawRef -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.3.0' }
+          $ver = if ($rawRef -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.4.0' }
           iscc "/Odist\out" "/DMyAppVersion=$ver" installer/flex_t.iss
 
       - name: Upload Windows artifacts

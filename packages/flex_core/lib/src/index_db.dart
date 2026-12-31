@@ -39,6 +39,7 @@ abstract class IndexWriter {
 
   void upsertEvent(TokenEvent event, {bool ignoreIfExists = false});
   void upsertEventsBatch(List<TokenEvent> events, {bool ignoreIfExists = false});
+  void upsertEventsBatchPreservingAccount(List<TokenEvent> events);
   void updateEventModelIfUnknown(
     String source,
     String conv,
@@ -48,9 +49,17 @@ abstract class IndexWriter {
   );
   void deleteEventsForConvByStepPrefix(String source, String conv, String prefix);
   bool hasEventStep(String source, String step);
+  Set<String> listConvsWithUnresolvedOrOrchestratorModels(String source);
+  bool migrateCanonicalModelsAndAntigravityAccounts({
+    String? activeAppAccountKey,
+  });
 
   ConvRecord? getConv(String source, String conv);
-  void upsertConv(ConvRecord rec, {bool mergeOriginMask = true});
+  void upsertConv(
+    ConvRecord rec, {
+    bool mergeOriginMask = true,
+    bool updateAccountKey = false,
+  });
 
   void replaceConvSessions(
     String source,
@@ -364,6 +373,55 @@ class FlexIndexDb implements IndexWriter {
   }
 
   @override
+  void upsertEventsBatchPreservingAccount(List<TokenEvent> events) {
+    if (events.isEmpty) return;
+    final stmt = db.prepare('''
+      INSERT INTO events (
+        source, account_key, conv, step, ts, model, effort,
+        input, cache_read, cache_write, output, thinking
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source, conv, step) DO UPDATE SET
+        account_key = CASE
+          WHEN events.account_key = '' OR events.account_key LIKE '%:local' OR events.account_key LIKE '%:legacy'
+            THEN excluded.account_key
+          ELSE events.account_key
+        END,
+        ts = CASE WHEN excluded.ts > 0 THEN excluded.ts ELSE events.ts END,
+        model = CASE
+          WHEN excluded.model != 'Other / system' AND LOWER(excluded.model) NOT LIKE '%orchestrator%'
+            THEN excluded.model
+          ELSE events.model
+        END,
+        effort = COALESCE(excluded.effort, events.effort),
+        input = excluded.input,
+        cache_read = excluded.cache_read,
+        cache_write = excluded.cache_write,
+        output = excluded.output,
+        thinking = excluded.thinking
+    ''');
+    try {
+      for (final e in events) {
+        stmt.execute([
+          e.source,
+          e.accountKey,
+          e.conv,
+          e.step,
+          e.ts,
+          e.model,
+          e.effort,
+          e.input,
+          e.cacheRead,
+          e.cacheWrite,
+          e.output,
+          e.thinking,
+        ]);
+      }
+    } finally {
+      stmt.close();
+    }
+  }
+
+  @override
   void updateEventModelIfUnknown(
     String source,
     String conv,
@@ -374,12 +432,123 @@ class FlexIndexDb implements IndexWriter {
     db.execute(
       '''
       UPDATE events
-      SET model = CASE WHEN model = 'Other / system' AND ? != 'Other / system' THEN ? ELSE model END,
+      SET model = CASE
+            WHEN (model = 'Other / system' OR LOWER(model) LIKE '%orchestrator%')
+                 AND ? != 'Other / system'
+                 AND LOWER(?) NOT LIKE '%orchestrator%'
+              THEN ?
+            ELSE model
+          END,
           effort = COALESCE(effort, ?)
       WHERE source = ? AND conv = ? AND step = ?
       ''',
-      [model, model, effort, source, conv, step],
+      [model, model, model, effort, source, conv, step],
     );
+  }
+
+  @override
+  Set<String> listConvsWithUnresolvedOrOrchestratorModels(String source) {
+    final rows = db.select(
+      '''
+      SELECT DISTINCT conv
+      FROM events
+      WHERE source = ?
+        AND (model = 'Other / system' OR LOWER(model) LIKE '%orchestrator%' OR LOWER(model) LIKE 'model_placeholder%')
+      ''',
+      [source],
+    );
+    return rows.map((r) => (r['conv'] as String?) ?? '').where((s) => s.isNotEmpty).toSet();
+  }
+
+  @override
+  bool migrateCanonicalModelsAndAntigravityAccounts({
+    String? activeAppAccountKey,
+  }) {
+    var changed = false;
+
+    // 1. Canonicalize historical event model names & glued effort strings once
+    if (getMeta('model_normalization_v4') != '1') {
+      runInTransaction(() {
+        final distinctRows = db.select(
+          'SELECT DISTINCT model, effort FROM events',
+        );
+        for (final r in distinctRows) {
+          final m = (r['model'] as String?) ?? '';
+          final e = r['effort'] as String?;
+          if (m.isEmpty || m == 'Other / system') continue;
+          final rawCombined = (e != null && e.isNotEmpty) ? '$m ($e)' : m;
+          final (canonFam, canonEff) = ModelNameParser.parse(rawCombined);
+          final finalEff = canonEff ?? e;
+          if (canonFam != m || finalEff != e) {
+            if (e == null) {
+              db.execute(
+                'UPDATE events SET model = ?, effort = ? WHERE model = ? AND effort IS NULL',
+                [canonFam, finalEff, m],
+              );
+            } else {
+              db.execute(
+                'UPDATE events SET model = ?, effort = ? WHERE model = ? AND effort = ?',
+                [canonFam, finalEff, m, e],
+              );
+            }
+            changed = true;
+          }
+        }
+        setMeta('model_normalization_v4', '1');
+      });
+    }
+
+    // 2. Repair post-swap Antigravity pure-App events stuck on an older account
+    if (getMeta('antigravity_attribution_v4') != '1' &&
+        activeAppAccountKey != null &&
+        activeAppAccountKey.isNotEmpty &&
+        !activeAppAccountKey.endsWith(':local')) {
+      final minRow = db.select(
+        '''
+        SELECT MIN(ts) AS min_ts
+        FROM events
+        WHERE source = 'antigravity' AND account_key = ? AND ts > 0
+        ''',
+        [activeAppAccountKey],
+      );
+      final minSwitchTs =
+          minRow.isNotEmpty ? (minRow.first['min_ts'] as num?)?.toDouble() : null;
+
+      runInTransaction(() {
+        if (minSwitchTs != null && minSwitchTs > 0) {
+          db.execute(
+            '''
+            UPDATE events
+            SET account_key = ?
+            WHERE source = 'antigravity'
+              AND ts >= ?
+              AND account_key != ?
+              AND conv IN (
+                SELECT conv FROM convs WHERE source = 'antigravity' AND origin_mask = 1
+              )
+            ''',
+            [activeAppAccountKey, minSwitchTs, activeAppAccountKey],
+          );
+          db.execute(
+            '''
+            UPDATE convs
+            SET account_key = COALESCE(
+              (SELECT e.account_key FROM events e
+               WHERE e.source = 'antigravity' AND e.conv = convs.conv
+               ORDER BY e.ts DESC, CAST(e.step AS INTEGER) DESC
+               LIMIT 1),
+              convs.account_key
+            )
+            WHERE source = 'antigravity' AND origin_mask = 1
+            ''',
+          );
+          changed = true;
+        }
+        setMeta('antigravity_attribution_v4', '1');
+      });
+    }
+
+    return changed;
   }
 
   @override
@@ -426,10 +595,17 @@ class FlexIndexDb implements IndexWriter {
   }
 
   @override
-  void upsertConv(ConvRecord rec, {bool mergeOriginMask = true}) {
+  void upsertConv(
+    ConvRecord rec, {
+    bool mergeOriginMask = true,
+    bool updateAccountKey = false,
+  }) {
     final maskExpr = mergeOriginMask
         ? '(convs.origin_mask | excluded.origin_mask)'
         : 'excluded.origin_mask';
+    final accExpr = updateAccountKey
+        ? "CASE WHEN excluded.account_key != '' THEN excluded.account_key ELSE convs.account_key END"
+        : "CASE WHEN convs.account_key = '' OR convs.account_key LIKE '%:legacy' OR convs.account_key LIKE '%:local' THEN excluded.account_key ELSE convs.account_key END";
     db.execute(
       '''
       INSERT INTO convs (
@@ -441,7 +617,7 @@ class FlexIndexDb implements IndexWriter {
         workspace = CASE WHEN excluded.workspace != '' THEN excluded.workspace ELSE convs.workspace END,
         parent_id = CASE WHEN excluded.parent_id != '' THEN excluded.parent_id ELSE convs.parent_id END,
         agent_name = CASE WHEN excluded.agent_name != '' THEN excluded.agent_name ELSE convs.agent_name END,
-        account_key = CASE WHEN convs.account_key = '' OR convs.account_key LIKE '%:legacy' THEN excluded.account_key ELSE convs.account_key END,
+        account_key = $accExpr,
         origin_mask = $maskExpr,
         first_ts = CASE
           WHEN convs.first_ts <= 0 THEN excluded.first_ts

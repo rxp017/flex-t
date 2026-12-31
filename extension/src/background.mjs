@@ -18,7 +18,9 @@ const PROVIDERS = {
   },
 };
 
-const BRIDGE_PORTS = [47616, 47617, 47618, 47619, 47620];
+const BRIDGE_PORTS = [
+  47616, 47617, 47618, 47619, 47620, 47621, 47622, 47623, 47624, 47625,
+];
 
 let activeBridgePort = null;
 let bridgeInfo = null;
@@ -28,6 +30,7 @@ const providerState = {
   claude_web: defaultProviderState(),
   gemini_web: defaultProviderState(),
 };
+let stateHydrated = false;
 
 function defaultProviderState() {
   return {
@@ -42,6 +45,31 @@ function defaultProviderState() {
   };
 }
 
+async function ensureStateHydrated() {
+  if (stateHydrated) return;
+  stateHydrated = true;
+  try {
+    const sess = chrome.storage.session
+      ? await chrome.storage.session.get(['lastProviderState', 'providerTabs'])
+      : {};
+    const local = await chrome.storage.local.get(['lastProviderState']);
+    const saved = sess?.lastProviderState || local?.lastProviderState;
+    if (saved && typeof saved === 'object') {
+      for (const pid of Object.keys(PROVIDERS)) {
+        if (saved[pid] && typeof saved[pid] === 'object') {
+          providerState[pid] = {
+            ...defaultProviderState(),
+            ...saved[pid],
+          };
+        }
+      }
+    }
+    if (sess?.providerTabs && typeof sess.providerTabs === 'object') {
+      Object.assign(providerTabs, sess.providerTabs);
+    }
+  } catch {}
+}
+
 function broadcastState() {
   const payload = {
     type: 'STATE_UPDATE',
@@ -50,7 +78,20 @@ function broadcastState() {
   };
   chrome.runtime.sendMessage(payload).catch(() => {});
   chrome.storage.local.set({ lastProviderState: providerState }).catch(() => {});
+  if (chrome.storage.session) {
+    chrome.storage.session
+      .set({ lastProviderState: providerState, providerTabs })
+      .catch(() => {});
+  }
 }
+
+// Keep MV3 service worker alive while any content script is actively syncing
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'flext-sync') return;
+  port.onMessage.addListener(() => {
+    // Heartbeat resets Chrome MV3 30s idle timer automatically
+  });
+});
 
 // On first install, open welcome.html for explicit user permission before touching any site
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -67,6 +108,11 @@ chrome.runtime.onInstalled.addListener(async (details) => {
         claude_web: {},
         gemini_web: {},
       },
+      emptyWatermarks: {
+        chatgpt_web: {},
+        claude_web: {},
+        gemini_web: {},
+      },
     });
     chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
   }
@@ -75,6 +121,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== 'flext-periodic-sync') return;
+  await ensureStateHydrated();
   const st = await chrome.storage.local.get(['consentGranted', 'enabledProviders']);
   if (!st.consentGranted) return;
   await discoverBridge();
@@ -124,8 +171,13 @@ async function discoverBridge() {
 }
 
 async function fetchMergedWatermarks(provider) {
-  const stored = (await chrome.storage.local.get('watermarks'))?.watermarks || {};
-  const localWm = { ...(stored[provider] || {}) };
+  const stored = await chrome.storage.local.get(['watermarks', 'emptyWatermarks']);
+  const localWm = { ...(stored?.watermarks?.[provider] || {}) };
+  const emptyWm = stored?.emptyWatermarks?.[provider] || {};
+  for (const [k, v] of Object.entries(emptyWm)) {
+    localWm[k] = Math.max(Number(localWm[k] || 0), Number(v || 0));
+  }
+
   if (!activeBridgePort) await discoverBridge();
   if (activeBridgePort) {
     try {
@@ -144,6 +196,30 @@ async function fetchMergedWatermarks(provider) {
     } catch {}
   }
   return localWm;
+}
+
+async function recordEmptyWatermarks(provider, emptyEntries) {
+  if (!Array.isArray(emptyEntries) || emptyEntries.length === 0) return;
+  const st = await chrome.storage.local.get('emptyWatermarks');
+  const allEmpty = st.emptyWatermarks || {
+    chatgpt_web: {},
+    claude_web: {},
+    gemini_web: {},
+  };
+  const pEmpty = { ...(allEmpty[provider] || {}) };
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const item of emptyEntries) {
+    if (typeof item === 'string' && item) {
+      pEmpty[item] = Math.max(Number(pEmpty[item] || 0), nowSec);
+    } else if (item && typeof item === 'object' && item.id) {
+      pEmpty[item.id] = Math.max(
+        Number(pEmpty[item.id] || 0),
+        Number(item.updatedAt || nowSec),
+      );
+    }
+  }
+  allEmpty[provider] = pEmpty;
+  await chrome.storage.local.set({ emptyWatermarks: allEmpty });
 }
 
 async function openOrReuseTab(provider) {
@@ -177,12 +253,13 @@ async function waitForTabReady(tabId, timeoutMs = 15000) {
   while (Date.now() - start < timeoutMs) {
     const resp = await sendTabMessage(tabId, { type: 'CHECK_AUTH' });
     if (resp != null) return resp;
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, 500));
   }
   return null;
 }
 
 async function probeAndSyncProvider(provider, tabId) {
+  await ensureStateHydrated();
   providerState[provider].status = 'opening';
   providerState[provider].tabId = tabId;
   providerState[provider].detail = `Checking ${PROVIDERS[provider].name} sign-in...`;
@@ -211,7 +288,7 @@ async function probeAndSyncProvider(provider, tabId) {
   providerState[provider].signedIn = true;
   providerState[provider].account = auth.account || null;
   providerState[provider].status = 'discovering';
-  providerState[provider].detail = 'Signed in — preparing history sync...';
+  providerState[provider].detail = 'Signed in — preparing fast parallel sync...';
   broadcastState();
 
   const watermarks = await fetchMergedWatermarks(provider);
@@ -248,6 +325,7 @@ function watchTabUntilSignedIn(provider, tabId) {
 }
 
 async function handleConsentAndLaunch(enabledProviders) {
+  await ensureStateHydrated();
   await chrome.storage.local.set({
     consentGranted: true,
     enabledProviders,
@@ -266,7 +344,16 @@ async function handleConsentAndLaunch(enabledProviders) {
   broadcastState();
 }
 
-async function handleRawConversationsBatch(provider, account, rawConversations) {
+async function handleRawConversationsBatch(
+  provider,
+  account,
+  rawConversations,
+  emptyConvIds = [],
+) {
+  await ensureStateHydrated();
+  if (Array.isArray(emptyConvIds) && emptyConvIds.length > 0) {
+    await recordEmptyWatermarks(provider, emptyConvIds);
+  }
   if (!Array.isArray(rawConversations) || rawConversations.length === 0) {
     return { ok: true, accepted: 0 };
   }
@@ -274,6 +361,7 @@ async function handleRawConversationsBatch(provider, account, rawConversations) 
   // Exact o200k_base BPE tokenization runs here in the service worker;
   // raw prompt/reply strings are discarded immediately after computing numeric ledgers!
   const ledgers = [];
+  const discoveredEmpty = [];
   let batchTokens = 0;
   for (const rawConv of rawConversations) {
     const ledger = computeConversationLedger(provider, rawConv);
@@ -282,7 +370,16 @@ async function handleRawConversationsBatch(provider, account, rawConversations) 
       for (const t of ledger.turns) {
         batchTokens += (t.input || 0) + (t.cache_read || 0) + (t.output || 0);
       }
+    } else if (rawConv?.convId) {
+      discoveredEmpty.push({
+        id: String(rawConv.convId),
+        updatedAt: Number(rawConv.updatedAt || 0),
+      });
     }
+  }
+
+  if (discoveredEmpty.length > 0) {
+    await recordEmptyWatermarks(provider, discoveredEmpty);
   }
 
   if (ledgers.length === 0) return { ok: true, accepted: 0 };
@@ -339,12 +436,18 @@ async function handleRawConversationsBatch(provider, account, rawConversations) 
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === 'BG_SLEEP') {
+    const delayMs = Math.max(50, Math.min(Number(msg.ms) || 500, 15000));
+    setTimeout(() => sendResponse({ ok: true }), delayMs);
+    return true;
+  }
+
   if (msg?.type === 'GET_STATE') {
     (async () => {
+      await ensureStateHydrated();
       const st = await chrome.storage.local.get([
         'consentGranted',
         'enabledProviders',
-        'lastProviderState',
       ]);
       await discoverBridge();
       sendResponse({
@@ -362,26 +465,37 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg?.type === 'GRANT_CONSENT') {
-    handleConsentAndLaunch(msg.enabledProviders || {
-      chatgpt_web: true,
-      claude_web: true,
-      gemini_web: true,
-    }).then(() => sendResponse({ ok: true }));
+    handleConsentAndLaunch(
+      msg.enabledProviders || {
+        chatgpt_web: true,
+        claude_web: true,
+        gemini_web: true,
+      },
+    ).then(() => sendResponse({ ok: true }));
     return true;
   }
 
   if (msg?.type === 'RESYNC_PROVIDER') {
     (async () => {
+      await ensureStateHydrated();
       const pid = msg.provider;
       if (!PROVIDERS[pid]) {
         sendResponse({ ok: false });
         return;
       }
       if (msg.fullReset) {
-        const st = await chrome.storage.local.get('watermarks');
+        const st = await chrome.storage.local.get([
+          'watermarks',
+          'emptyWatermarks',
+        ]);
         const allWm = st.watermarks || {};
+        const allEmpty = st.emptyWatermarks || {};
         allWm[pid] = {};
-        await chrome.storage.local.set({ watermarks: allWm });
+        allEmpty[pid] = {};
+        await chrome.storage.local.set({
+          watermarks: allWm,
+          emptyWatermarks: allEmpty,
+        });
       }
       const tabId = await openOrReuseTab(pid);
       await probeAndSyncProvider(pid, tabId);
@@ -392,6 +506,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === 'FOCUS_PROVIDER_TAB') {
     (async () => {
+      await ensureStateHydrated();
       const pid = msg.provider;
       const tabId = providerTabs[pid] || (await openOrReuseTab(pid));
       try {
@@ -418,52 +533,65 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg?.type === 'PROVIDER_AUTH_STATE') {
-    const p = providerState[msg.provider];
-    if (p) {
-      p.signedIn = Boolean(msg.signedIn);
-      p.account = msg.account || p.account;
-      if (!msg.signedIn) {
-        p.status = 'signed_out';
-        p.detail = `Sign in to ${PROVIDERS[msg.provider].name} to start counting.`;
+    ensureStateHydrated().then(() => {
+      const p = providerState[msg.provider];
+      if (p) {
+        p.signedIn = Boolean(msg.signedIn);
+        p.account = msg.account || p.account;
+        if (!msg.signedIn) {
+          p.status = 'signed_out';
+          p.detail = `Sign in to ${PROVIDERS[msg.provider].name} to start counting.`;
+        }
+        broadcastState();
       }
-      broadcastState();
-    }
+    });
     return false;
   }
 
   if (msg?.type === 'SYNC_PROGRESS') {
-    const p = providerState[msg.provider];
-    if (p) {
-      p.status = msg.phase || 'indexing';
-      p.done = Number(msg.done || 0);
-      p.total = Number(msg.total || 0);
-      p.detail = String(msg.detail || '');
-      broadcastState();
-    }
+    ensureStateHydrated().then(() => {
+      const p = providerState[msg.provider];
+      if (p) {
+        p.status = msg.phase || 'indexing';
+        p.done = Number(msg.done || 0);
+        p.total = Number(msg.total || 0);
+        p.detail = String(msg.detail || '');
+        broadcastState();
+      }
+    });
     return false;
   }
 
   if (msg?.type === 'SYNC_COMPLETE') {
-    const p = providerState[msg.provider];
-    if (p) {
-      p.status = 'synced';
-      p.signedIn = true;
-      p.account = msg.account || p.account;
-      p.done = Number(msg.totalChats || p.done);
-      p.total = Number(msg.totalChats || p.total);
-      p.detail = `${p.total} chats synced · Watching live turns`;
-      broadcastState();
-    }
+    ensureStateHydrated().then(() => {
+      const p = providerState[msg.provider];
+      if (p) {
+        p.status = 'synced';
+        p.signedIn = true;
+        p.account = msg.account || p.account;
+        const counted = Number(msg.countedChats ?? msg.totalChats ?? p.done);
+        const emptySkipped = Number(msg.emptySkipped || 0);
+        p.done = counted;
+        p.total = counted;
+        p.detail =
+          emptySkipped > 0
+            ? `${counted} chats synced (${emptySkipped} empty skipped) · Watching live turns`
+            : `${counted} chats synced · Watching live turns`;
+        broadcastState();
+      }
+    });
     return false;
   }
 
   if (msg?.type === 'SYNC_ERROR') {
-    const p = providerState[msg.provider];
-    if (p) {
-      p.status = 'error';
-      p.detail = String(msg.message || 'Sync error');
-      broadcastState();
-    }
+    ensureStateHydrated().then(() => {
+      const p = providerState[msg.provider];
+      if (p) {
+        p.status = 'error';
+        p.detail = String(msg.message || 'Sync error');
+        broadcastState();
+      }
+    });
     return false;
   }
 
@@ -472,6 +600,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       msg.provider,
       msg.account || null,
       msg.conversations || [],
+      msg.emptyConvIds || [],
     ).then(sendResponse);
     return true;
   }

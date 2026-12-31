@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flex_core/flex_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/app_controller.dart';
 import '../../sync/web_bridge_server.dart';
+import '../../sync/web_export_importer.dart';
 import '../liquid/liquid.dart';
 
 /// Sources management screen:
@@ -31,6 +33,9 @@ class _PluginsScreenState extends State<PluginsScreen> {
   bool _extractingExt = false;
   String? _extractedPath;
   String? _extractError;
+  bool _importingExport = false;
+  String? _importSummary;
+  String? _importError;
 
   Future<void> _installExtension() async {
     setState(() {
@@ -56,6 +61,39 @@ class _PluginsScreenState extends State<PluginsScreen> {
       });
     } finally {
       if (mounted) setState(() => _extractingExt = false);
+    }
+  }
+
+  Future<void> _importDataExport() async {
+    setState(() {
+      _importingExport = true;
+      _importError = null;
+      _importSummary = null;
+    });
+    try {
+      final picked = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'ChatGPT / Claude Data Export',
+            extensions: ['zip', 'json'],
+          ),
+        ],
+      );
+      if (picked == null) return;
+      final res = await WebExportImporter.importFile(picked.path);
+      await widget.controller.rescanNow();
+      if (!mounted) return;
+      setState(() {
+        _importSummary =
+            'Imported ${res.importedChats} ${res.displayName} chats · ${LiquidFormat.tokens(res.totalTokens)} tokens';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _importError = 'Export import failed: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _importingExport = false);
     }
   }
 
@@ -134,7 +172,11 @@ class _PluginsScreenState extends State<PluginsScreen> {
                 extracting: _extractingExt,
                 extractedPath: _extractedPath,
                 extractError: _extractError,
+                importing: _importingExport,
+                importSummary: _importSummary,
+                importError: _importError,
                 onInstall: _installExtension,
+                onImportExport: _importDataExport,
               ),
               const SizedBox(height: 16),
               for (var i = 0; i < webDetections.length; i++) ...[
@@ -169,14 +211,22 @@ class _WebExtensionBridgeCard extends StatelessWidget {
     required this.extracting,
     required this.extractedPath,
     required this.extractError,
+    required this.importing,
+    required this.importSummary,
+    required this.importError,
     required this.onInstall,
+    required this.onImportExport,
   });
 
   final WebBridgeServer? bridge;
   final bool extracting;
   final String? extractedPath;
   final String? extractError;
+  final bool importing;
+  final String? importSummary;
+  final String? importError;
   final VoidCallback onInstall;
+  final VoidCallback onImportExport;
 
   @override
   Widget build(BuildContext context) {
@@ -271,18 +321,71 @@ class _WebExtensionBridgeCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 14),
-                LiquidButton(
-                  label: extracting
-                      ? 'Preparing...'
-                      : 'Install Browser Extension',
-                  icon: CupertinoIcons.arrow_down_doc_fill,
-                  variant: LiquidButtonVariant.filled,
-                  color: palette.teal,
-                  busy: extracting,
-                  onPressed: extracting ? null : onInstall,
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    LiquidButton(
+                      label: importing
+                          ? 'Importing...'
+                          : 'Import Export (.zip/.json)',
+                      icon: CupertinoIcons.doc_on_doc_fill,
+                      variant: LiquidButtonVariant.glass,
+                      busy: importing,
+                      onPressed: importing ? null : onImportExport,
+                    ),
+                    LiquidButton(
+                      label: extracting
+                          ? 'Preparing...'
+                          : 'Install Browser Extension',
+                      icon: CupertinoIcons.arrow_down_doc_fill,
+                      variant: LiquidButtonVariant.filled,
+                      color: palette.teal,
+                      busy: extracting,
+                      onPressed: extracting ? null : onInstall,
+                    ),
+                  ],
                 ),
               ],
             ),
+            if (importSummary != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: ShapeDecoration(
+                  color: palette.green.withValues(alpha: 0.14),
+                  shape: LiquidSpace.squircle(12),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      CupertinoIcons.checkmark_circle_fill,
+                      size: 15,
+                      color: palette.green,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        importSummary!,
+                        style: LiquidType.style(
+                          size: 12.5,
+                          weight: FontWeight.w600,
+                          color: palette.label,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (importError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                importError!,
+                style: LiquidType.style(size: 12, color: palette.red),
+              ),
+            ],
             if (extractedPath != null) ...[
               const SizedBox(height: 14),
               Container(

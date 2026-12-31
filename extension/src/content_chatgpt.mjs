@@ -1,15 +1,15 @@
 import { parseChatGptConversation } from './parsers/chatgpt_parser.mjs';
+import { runPool, bgSleep, openKeepAlivePort } from './sync_pool.mjs';
 
 const PROVIDER = 'chatgpt_web';
+const FETCH_CONCURRENCY = 6;
+const FLUSH_BATCH_SIZE = 15;
+
 let syncRunning = false;
 let syncPaused = false;
 let liveWatchInstalled = false;
 let cachedSession = null;
 let liveDebounceTimer = null;
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 async function fetchSession() {
   try {
@@ -61,10 +61,10 @@ async function apiGetJson(path, accessToken, attempt = 0) {
       Accept: 'application/json',
     },
   });
-  if (resp.status === 429 && attempt < 4) {
+  if ((resp.status === 429 || resp.status >= 500) && attempt < 4) {
     const retryAfter = Number(resp.headers.get('Retry-After') || 0);
-    const delayMs = Math.max(1500, retryAfter * 1000 || (attempt + 1) * 2000);
-    await sleep(delayMs);
+    const delayMs = Math.max(1200, retryAfter * 1000 || (attempt + 1) * 1800);
+    await bgSleep(delayMs);
     return apiGetJson(path, accessToken, attempt + 1);
   }
   if (resp.status === 401 && attempt === 0) {
@@ -75,37 +75,139 @@ async function apiGetJson(path, accessToken, attempt = 0) {
   return resp.json();
 }
 
-async function enumerateAllConversations(accessToken) {
+/**
+ * Enumerates ALL ChatGPT conversations:
+ * - Regular chats (`/backend-api/conversations`)
+ * - Archived chats (`is_archived=true`)
+ * - ChatGPT Projects / Gizmo folders (`/backend-api/gizmos/snorlax/sidebar`)
+ *
+ * Fixes early truncation when ChatGPT caps server page size (e.g. 28/50 < 100):
+ * never breaks on `batch.length < limit`; paginates until empty page, zero new IDs,
+ * or `offset >= data.total`.
+ */
+async function enumerateAllConversations(accessToken, keepAlive) {
   const items = new Map();
+
   for (const archived of [false, true]) {
     let offset = 0;
     const limit = 100;
-    for (let page = 0; page < 120; page++) {
+    for (let page = 0; page < 200; page++) {
       if (syncPaused) break;
       const q = `/backend-api/conversations?offset=${offset}&limit=${limit}&order=updated${archived ? '&is_archived=true' : ''}`;
       const data = await apiGetJson(q, accessToken);
       const batch = Array.isArray(data?.items) ? data.items : [];
       if (batch.length === 0) break;
+
+      let addedInPage = 0;
       for (const it of batch) {
         if (!it?.id) continue;
+        const cid = String(it.id);
         const ts = parseTimeSec(it.update_time || it.create_time);
-        items.set(String(it.id), {
-          id: String(it.id),
-          title: String(it.title || ''),
-          updatedAt: ts,
-        });
+        const prev = items.get(cid);
+        if (!prev) {
+          addedInPage++;
+          items.set(cid, {
+            id: cid,
+            title: String(it.title || ''),
+            workspace: '',
+            updatedAt: ts,
+          });
+        } else if (ts > prev.updatedAt) {
+          prev.updatedAt = ts;
+        }
       }
+
       offset += batch.length;
-      if (batch.length < limit) break;
-      await sleep(320);
+      keepAlive?.ping(items.size, items.size);
+      chrome.runtime.sendMessage({
+        type: 'SYNC_PROGRESS',
+        provider: PROVIDER,
+        phase: 'discovering',
+        done: items.size,
+        total: Math.max(items.size, Number(data?.total || 0)),
+        detail: `Discovered ${items.size} ChatGPT chats...`,
+      });
+
+      if (addedInPage === 0) break;
+      if (typeof data?.total === 'number' && data.total > 0 && offset >= data.total) {
+        break;
+      }
     }
   }
+
+  // Also discover ChatGPT Projects / Gizmo folder conversations (snorlax sidebar)
+  try {
+    const sidebar = await apiGetJson('/backend-api/gizmos/snorlax/sidebar', accessToken);
+    const rawList = Array.isArray(sidebar?.items)
+      ? sidebar.items
+      : Array.isArray(sidebar?.gizmos)
+        ? sidebar.gizmos
+        : [];
+    const gizmos = [];
+    for (const entry of rawList) {
+      const g = entry?.gizmo?.gizmo || entry?.gizmo || entry;
+      const gid = String(g?.id || entry?.id || '').trim();
+      const gname = String(g?.display?.name || g?.name || 'Project').trim();
+      if (gid && (gid.startsWith('g-p-') || entry?.conversations)) {
+        gizmos.push({ id: gid, name: gname, inlineConvs: entry?.conversations });
+      }
+    }
+
+    for (const gz of gizmos) {
+      if (syncPaused) break;
+      // Add any inline conversations first
+      const inlineItems = Array.isArray(gz.inlineConvs?.items)
+        ? gz.inlineConvs.items
+        : [];
+      for (const it of inlineItems) {
+        if (!it?.id) continue;
+        const cid = String(it.id);
+        const ts = parseTimeSec(it.update_time || it.create_time);
+        if (!items.has(cid)) {
+          items.set(cid, {
+            id: cid,
+            title: String(it.title || ''),
+            workspace: gz.name,
+            updatedAt: ts,
+          });
+        }
+      }
+      // Paginate full gizmo conversations via cursor
+      let cursor = gz.inlineConvs?.cursor || '0';
+      const seenCursors = new Set();
+      for (let page = 0; page < 50 && cursor && !syncPaused; page++) {
+        if (seenCursors.has(cursor)) break;
+        seenCursors.add(cursor);
+        const gData = await apiGetJson(
+          `/backend-api/gizmos/${encodeURIComponent(gz.id)}/conversations?cursor=${encodeURIComponent(cursor)}`,
+          accessToken,
+        );
+        const gBatch = Array.isArray(gData?.items) ? gData.items : [];
+        if (gBatch.length === 0) break;
+        for (const it of gBatch) {
+          if (!it?.id) continue;
+          const cid = String(it.id);
+          const ts = parseTimeSec(it.update_time || it.create_time);
+          const existing = items.get(cid);
+          if (!existing) {
+            items.set(cid, {
+              id: cid,
+              title: String(it.title || ''),
+              workspace: gz.name,
+              updatedAt: ts,
+            });
+          } else if (!existing.workspace) {
+            existing.workspace = gz.name;
+          }
+        }
+        cursor = gData?.cursor ? String(gData.cursor) : null;
+      }
+    }
+  } catch {}
+
   return Array.from(items.values());
 }
 
-/**
- * Fallback sidebar auto-scroller if ChatGPT ever changes the list endpoint.
- */
 async function fallbackScrollSidebarLinks() {
   const found = new Map();
   const nav =
@@ -121,6 +223,7 @@ async function fallbackScrollSidebarLinks() {
           found.set(m[1], {
             id: m[1],
             title: (a.textContent || '').trim(),
+            workspace: '',
             updatedAt: Math.floor(Date.now() / 1000),
           });
         }
@@ -128,22 +231,28 @@ async function fallbackScrollSidebarLinks() {
       if (found.size === prevSize) stable++;
       else stable = 0;
       nav.scrollTop = nav.scrollHeight;
-      await sleep(420);
+      await bgSleep(300);
     }
   }
   return Array.from(found.values());
 }
 
-async function syncSingleConversation(convId, sess) {
+async function syncSingleConversation(item, sess) {
+  const convId = typeof item === 'string' ? item : item.id;
   const raw = await apiGetJson(`/backend-api/conversation/${convId}`, sess.accessToken);
   if (!raw) return null;
-  return parseChatGptConversation(raw, sess.account);
+  const parsed = parseChatGptConversation(raw, sess.account);
+  if (parsed && typeof item === 'object' && item.workspace && !parsed.workspace) {
+    parsed.workspace = item.workspace;
+  }
+  return parsed;
 }
 
 async function runFullHistorySync(watermarks = {}) {
   if (syncRunning) return;
   syncRunning = true;
   syncPaused = false;
+  const keepAlive = openKeepAlivePort(PROVIDER);
 
   try {
     const sess = await fetchSession();
@@ -172,7 +281,7 @@ async function runFullHistorySync(watermarks = {}) {
       detail: 'Loading complete ChatGPT conversation list...',
     });
 
-    let allConvs = await enumerateAllConversations(sess.accessToken);
+    let allConvs = await enumerateAllConversations(sess.accessToken, keepAlive);
     if (allConvs.length === 0) {
       allConvs = await fallbackScrollSidebarLinks();
     }
@@ -194,40 +303,68 @@ async function runFullHistorySync(watermarks = {}) {
       detail:
         total === 0
           ? `All ${allConvs.length} ChatGPT chats are up to date`
-          : `Syncing ${total} new/updated chats (${allConvs.length} total)...`,
+          : `Fast parallel sync: ${total} new/updated chats (${allConvs.length} total)...`,
     });
 
-    const batch = [];
+    const pendingBatch = [];
+    const pendingEmpty = [];
     let processed = 0;
+    let newlyCounted = 0;
+    let emptySkipped = 0;
+    let flushing = Promise.resolve();
 
-    for (const item of toFetch) {
-      if (syncPaused) break;
-      const parsed = await syncSingleConversation(item.id, sess);
-      if (parsed && parsed.turns.length > 0) {
-        batch.push(parsed);
+    function enqueueFlush(force = false) {
+      if (!force && pendingBatch.length < FLUSH_BATCH_SIZE && pendingEmpty.length < 30) {
+        return;
       }
-      processed++;
+      const convsSlice = pendingBatch.splice(0, pendingBatch.length);
+      const emptySlice = pendingEmpty.splice(0, pendingEmpty.length);
+      if (convsSlice.length === 0 && emptySlice.length === 0) return;
 
-      if (batch.length >= 8 || processed === total) {
-        if (batch.length > 0) {
-          await sendBatchToBackground(batch.splice(0, batch.length), sess.account);
-        }
-        chrome.runtime.sendMessage({
-          type: 'SYNC_PROGRESS',
-          provider: PROVIDER,
-          phase: 'indexing',
-          done: alreadySynced + processed,
-          total: allConvs.length,
-          detail: item.title || `Chat ${processed}/${total}`,
-        });
-      }
-      await sleep(300);
+      flushing = flushing.then(() =>
+        sendBatchToBackground(convsSlice, sess.account, emptySlice),
+      );
     }
+
+    await runPool(
+      toFetch,
+      FETCH_CONCURRENCY,
+      async (item) => {
+        const parsed = await syncSingleConversation(item, sess);
+        if (parsed && parsed.turns.length > 0) {
+          pendingBatch.push(parsed);
+          newlyCounted++;
+        } else {
+          pendingEmpty.push({ id: item.id, updatedAt: item.updatedAt });
+          emptySkipped++;
+        }
+        processed++;
+
+        if (processed % 6 === 0 || processed === total) {
+          enqueueFlush(false);
+          keepAlive.ping(alreadySynced + processed, allConvs.length);
+          chrome.runtime.sendMessage({
+            type: 'SYNC_PROGRESS',
+            provider: PROVIDER,
+            phase: 'indexing',
+            done: alreadySynced + processed,
+            total: allConvs.length,
+            detail: `${alreadySynced + processed}/${allConvs.length} · ${item.title || 'Syncing...'}`,
+          });
+        }
+      },
+      () => syncPaused,
+    );
+
+    enqueueFlush(true);
+    await flushing;
 
     chrome.runtime.sendMessage({
       type: 'SYNC_COMPLETE',
       provider: PROVIDER,
       totalChats: allConvs.length,
+      countedChats: alreadySynced + newlyCounted,
+      emptySkipped,
       account: sess.account,
     });
   } catch (err) {
@@ -237,11 +374,12 @@ async function runFullHistorySync(watermarks = {}) {
       message: String(err?.message || err),
     });
   } finally {
+    keepAlive.close();
     syncRunning = false;
   }
 }
 
-function sendBatchToBackground(conversations, account) {
+function sendBatchToBackground(conversations, account, emptyConvIds = []) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(
       {
@@ -249,6 +387,7 @@ function sendBatchToBackground(conversations, account) {
         provider: PROVIDER,
         account,
         conversations,
+        emptyConvIds,
       },
       () => resolve(),
     );
@@ -273,7 +412,6 @@ function installLiveWatcher() {
       if (!consentGranted || syncRunning) return;
       const cid = getActiveConversationIdFromUrl();
       if (!cid) return;
-      // Wait until streaming stop button disappears
       if (document.querySelector('[data-testid="stop-button"]')) {
         scheduleActiveSync();
         return;
@@ -284,7 +422,7 @@ function installLiveWatcher() {
       if (parsed && parsed.turns.length > 0) {
         await sendBatchToBackground([parsed], sess.account);
       }
-    }, 1800);
+    }, 1500);
   };
 
   const obs = new MutationObserver(() => {
@@ -332,7 +470,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-// Auto-arm live watcher if user already granted consent
 chrome.storage.local.get(['consentGranted', 'enabledProviders'], (st) => {
   if (st?.consentGranted && st?.enabledProviders?.chatgpt_web !== false) {
     installLiveWatcher();
